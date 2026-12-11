@@ -23,14 +23,8 @@ const DAYS = [
   { d: "Sat", n: 21 }, { d: "Sun", n: 22 }, { d: "Mon", n: 23 }, { d: "Tue", n: 24 },
   { d: "Wed", n: 25 }, { d: "Thu", n: 26 }, { d: "Fri", n: 27 },
 ];
-// busy-ness per hour block (rows) per day (cols), 0–3
-const HEAT = [
-  [1, 0, 2, 1, 0, 1, 3],
-  [0, 1, 3, 2, 1, 2, 3],
-  [2, 0, 1, 3, 2, 1, 2],
-  [1, 1, 2, 1, 3, 2, 3],
-  [0, 0, 1, 2, 1, 1, 2],
-];
+// hours booked per day, drives the week strip bars
+const LOAD = [2, 0, 5, 6, 3, 4, 7];
 const TODAY = 6;
 
 const PROMPTS = ["Prep me for tomorrow", "Handle important emails", "Plan my week", "Track this job link"];
@@ -79,7 +73,14 @@ export default function Home() {
     );
 
   const cleared = APPROVALS.length - pending.length;
-  const ring = { done: 60, approved: Math.round((cleared / APPROVALS.length) * 100), follow: 15 };
+  const steps = [
+    { label: "Weekly plan", done: true },
+    { label: "Inbox drafts", done: true },
+    { label: "Calendar clash", done: cleared >= 2 },
+    { label: "Email reply", done: cleared >= 1 },
+    { label: "Application", done: cleared >= 3 },
+  ];
+  const doneCount = steps.filter((x) => x.done).length;
 
   return (
     <div className="app">
@@ -95,12 +96,21 @@ export default function Home() {
           <div className="home-grid">
             <div className="home-main">
               <p className="hello">Good evening, Ansy 👋</p>
-              <section className="card ring-card">
-                <Ring {...ring} />
-                <ul className="legend">
-                  <li><i className="o" />Tasks done<b>{ring.done}%</b></li>
-                  <li><i className="b" />Approvals cleared<b>{ring.approved}%</b></li>
-                  <li><i className="p" />Follow-ups due<b>{ring.follow}%</b></li>
+              <section className="card today-card">
+                <div className="today-head">
+                  <div>
+                    <span className="eyebrow">Today with yolo</span>
+                    <p className="today-num"><b>{doneCount}</b>/{steps.length} done</p>
+                  </div>
+                  <button className="waiting" onClick={() => setScreen("approvals")}>
+                    <b>{pending.length}</b> need you
+                  </button>
+                </div>
+                <div className="segments" role="img" aria-label={`${doneCount} of ${steps.length} steps done`}>
+                  {steps.map((x, i) => <span key={x.label} className={`seg s${i} ${x.done ? "done" : ""}`} title={x.label} />)}
+                </div>
+                <ul className="step-list">
+                  {steps.map((x) => <li key={x.label} className={x.done ? "done" : ""}>{x.label}</li>)}
                 </ul>
               </section>
 
@@ -218,7 +228,8 @@ function Welcome({ onStart }: { onStart: () => void }) {
   return (
     <div className="welcome">
       <span className="logo light"><Mark />yolo</span>
-      <div className="welcome-art"><Runner /></div>
+      <div className="welcome-art"><Buddy /></div>
+      <div className="welcome-panel">
       <div className="welcome-copy">
         <span className="tag">Your AI to-do doer</span>
         <h1>Don&apos;t manage everything. Delegate it.</h1>
@@ -227,8 +238,9 @@ function Welcome({ onStart }: { onStart: () => void }) {
       <div className="welcome-foot">
         <button className="link" onClick={onStart}>Skip</button>
         <button className="start" onClick={onStart}>
-          Get started <span className="arrow"><Icon d="M7 17L17 7M9 7h8v8" /></span>
+          Let&apos;s go <span className="arrow"><Icon d="M5 12h14M13 6l6 6-6 6" /></span>
         </button>
+      </div>
       </div>
     </div>
   );
@@ -238,17 +250,14 @@ function Schedule({ onBack }: { onBack?: () => void }) {
   return (
     <section className="schedule">
       {onBack ? <Back title="Schedule" onBack={onBack} /> : <h2 className="section-title">Schedule</h2>}
-      <div className="card heat">
-        <div className="heat-grid" role="img" aria-label="How busy each day this week is">
-          {HEAT.flatMap((row, r) =>
-            row.map((v, c) => <span key={`${r}-${c}`} className={`dot l${v} ${c === TODAY ? "today" : ""}`} />),
-          )}
-          {DAYS.map((x, i) => (
-            <span key={x.d} className={`day ${i === TODAY ? "today" : ""}`}>
-              {x.d}<b>{x.n}</b>
-            </span>
-          ))}
-        </div>
+      <div className="card week" role="img" aria-label="Hours booked each day this week">
+        {DAYS.map((x, i) => (
+          <div key={x.d} className={`wday ${i === TODAY ? "today" : ""}`}>
+            <span className="load"><i style={{ height: `${(LOAD[i] / 8) * 100}%` }} /></span>
+            <span className="dname">{x.d}</span>
+            <b>{x.n}</b>
+          </div>
+        ))}
       </div>
       <h3 className="section-title sm">Daily tasks</h3>
       {DAILY.map((t) => (
@@ -296,20 +305,6 @@ function NavBtn({ on, onClick, label, d, dot }: { on: boolean; onClick: () => vo
   );
 }
 
-function Ring({ done, approved, follow }: { done: number; approved: number; follow: number }) {
-  const arc = (r: number, pct: number) => ({ r, strokeDasharray: `${(2 * Math.PI * r * pct) / 100} 999`, opacity: pct ? 1 : 0 });
-  return (
-    <svg className="ring" viewBox="0 0 120 120" role="img" aria-label={`Tasks done ${done}%, approvals cleared ${approved}%`}>
-      <circle cx="60" cy="60" r="50" className="track" />
-      <circle cx="60" cy="60" className="arc o" {...arc(50, done)} />
-      <circle cx="60" cy="60" r="34" className="track" />
-      <circle cx="60" cy="60" className="arc b" {...arc(34, approved)} />
-      <circle cx="60" cy="60" r="20" className="track" />
-      <circle cx="60" cy="60" className="arc p" {...arc(20, follow)} />
-    </svg>
-  );
-}
-
 function Icon({ d, big }: { d: string; big?: boolean }) {
   return (
     <svg width={big ? 34 : 22} height={big ? 34 : 22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -331,33 +326,13 @@ function Mark() {
 function Buddy() {
   return (
     <svg className="buddy" viewBox="0 0 120 120" aria-hidden>
-      <path d="M60 14c26 0 44 16 44 42s-14 50-44 50S16 86 16 58 34 14 60 14z" fill="#ffb8d2" stroke="#2b2118" strokeWidth="2.5" />
+      <path d="M60 14c26 0 44 16 44 42s-14 50-44 50S16 86 16 58 34 14 60 14z" fill="#d9cdfb" stroke="#2b2118" strokeWidth="2.5" />
       <circle cx="46" cy="52" r="5" fill="#2b2118" />
       <circle cx="74" cy="52" r="5" fill="#2b2118" />
       <path d="M50 66q10 9 20 0" stroke="#2b2118" strokeWidth="2.5" fill="none" strokeLinecap="round" />
       <rect x="70" y="70" width="34" height="40" rx="6" fill="#fff" stroke="#2b2118" strokeWidth="2.5" transform="rotate(10 87 90)" />
-      <path d="M78 82l3 3 6-6M77 94l3 3 6-6" stroke="#ff8a00" strokeWidth="2.5" fill="none" strokeLinecap="round" transform="rotate(10 87 90)" />
-      <path d="M18 24l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#ff8a00" />
-    </svg>
-  );
-}
-
-// person dashing forward with a paper plane (own illustration)
-function Runner() {
-  return (
-    <svg viewBox="0 0 260 200" aria-hidden>
-      <ellipse cx="130" cy="150" rx="110" ry="40" fill="#ffb347" />
-      <path d="M20 120c20-10 40-10 60 0" stroke="#fff" strokeWidth="4" strokeLinecap="round" fill="none" opacity=".6" />
-      <path d="M10 140c25-8 45-8 70 0" stroke="#fff" strokeWidth="4" strokeLinecap="round" fill="none" opacity=".4" />
-      <circle cx="140" cy="44" r="16" fill="#ffd9b8" stroke="#2b2118" strokeWidth="3" />
-      <path d="M126 38c4-14 26-14 30 0-8-4-22-4-30 0z" fill="#2b2118" />
-      <path d="M134 62l-20 44 34 6 10-48z" fill="#5b8def" stroke="#2b2118" strokeWidth="3" strokeLinejoin="round" />
-      <path d="M138 70l-34 10M152 68l30-18" stroke="#2b2118" strokeWidth="6" strokeLinecap="round" />
-      <path d="M120 108l-30 30M146 112l24 34" stroke="#2b2118" strokeWidth="7" strokeLinecap="round" />
-      <path d="M84 140h14M166 150h16" stroke="#2b2118" strokeWidth="7" strokeLinecap="round" />
-      <path d="M186 40l46-18-20 44-8-16z" fill="#fff" stroke="#2b2118" strokeWidth="3" strokeLinejoin="round" />
-      <path d="M204 50l28-28" stroke="#2b2118" strokeWidth="3" />
-      <path d="M60 50l4 9 9 4-9 4-4 9-4-9-9-4 9-4z" fill="#fff" />
+      <path d="M78 82l3 3 6-6M77 94l3 3 6-6" stroke="#7a68d8" strokeWidth="2.5" fill="none" strokeLinecap="round" transform="rotate(10 87 90)" />
+      <path d="M18 24l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#ffc9a8" />
     </svg>
   );
 }

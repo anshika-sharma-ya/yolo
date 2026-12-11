@@ -1,5 +1,5 @@
 // Offline support: pages are network-first (fresh when online), static assets cache-first.
-const CACHE = "yolo-v1";
+const CACHE = "yolo-v2";
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/"])));
