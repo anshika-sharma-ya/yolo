@@ -173,7 +173,7 @@ export async function sweepFollowUps(ctx: Ctx, minGapMs = 5 * 60_000) {
     try {
       replied = ctx.google
         ? (await ctx.google.searchMail(`from:${to} after:${Math.floor(Date.parse(after) / 1000)}`, 1)).length > 0
-        : doc.mock.inbox.some((m) => addrOf(m.from).toLowerCase() === to.toLowerCase() && m.date > after);
+        : doc.mock.inbox.some((m) => addrOf(m.from).toLowerCase() === to.toLowerCase() && m.date > after && m.date <= now());
     } catch {
       continue; // try again next sweep
     }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Brief } from "@/lib/features";
 import type { MoneyItem } from "@/lib/money";
 import { BADGES, level, type Rewards } from "@/lib/rewards";
@@ -62,7 +63,7 @@ export default function Home() {
   const [screen, setScreen] = useState<Screen>("home");
   const [state, setState] = useState<State | null>(null);
   const [toast, setToast] = useState("");
-  const [askOpen, setAskOpen] = useState(false);
+  const [askOpen, setAskOpen] = useState<false | "type" | "voice">(false);
   const [busy, setBusy] = useState(false);
   const [needInvite, setNeedInvite] = useState(false);
   const [brief, setBrief] = useState<Brief | null>(null);
@@ -106,7 +107,7 @@ export default function Home() {
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing)) {
         e.preventDefault();
-        setAskOpen(true);
+        setAskOpen("type");
       } else if (e.key === "Escape") setAskOpen(false);
     };
     window.addEventListener("keydown", onKey);
@@ -161,6 +162,7 @@ export default function Home() {
 
   return (
     <div className="app">
+      <Aurora />
       <header className="top">
         <span className="logo"><Mark />yolo</span>
         {s && <button className="points" aria-label={`${s.rewards.points} points, ${s.rewards.streak}-day streak`} onClick={() => setScreen("me")}>⭐ {s.rewards.points}{s.rewards.streak > 1 ? ` · 🔥${s.rewards.streak}` : ""}</button>}
@@ -173,58 +175,19 @@ export default function Home() {
         {!s && <div className="card empty">Loading your day…</div>}
 
         {s && screen === "home" && (
-          <div className="home-grid">
-            <div className="home-main">
-              <p className="hello">{greeting()}{s.user.name !== "there" ? `, ${s.user.name}` : ""} 👋</p>
-              {brief && <BriefCard brief={brief} waiting={pending.length} onRefresh={() => loadBrief(true)} onApprovals={() => setScreen("approvals")} onReply={(m, body) => compose({ to: m.from.match(/<(.+)>/)?.[1] ?? m.from, subject: m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, body, threadId: m.threadId })} />}
-              <section className="card today-card">
-                <div className="today-head">
-                  <div>
-                    <span className="eyebrow">Today with yolo</span>
-                    <p className="today-num">
-                      <b>{doneCount}</b>/{todaySteps.length || 0} done
-                    </p>
-                  </div>
-                  <button className="waiting" onClick={() => setScreen("approvals")}>
-                    <b>{pending.length}</b> need you
-                  </button>
-                </div>
-                {todaySteps.length > 0 ? (
-                  <>
-                    <div className="segments" style={{ gridTemplateColumns: `repeat(${Math.min(todaySteps.length, 10)}, 1fr)` }} role="img" aria-label={`${doneCount} of ${todaySteps.length} steps done`}>
-                      {todaySteps.slice(0, 10).map((x, i) => <span key={x.id} className={`seg s${i % 5} ${x.status === "done" ? "done" : ""}`} title={x.description} />)}
-                    </div>
-                    <ul className="step-list">
-                      {todaySteps.slice(0, 6).map((x) => <li key={x.id} className={x.status === "done" ? "done" : ""}>{x.description}</li>)}
-                    </ul>
-                  </>
-                ) : (
-                  <p className="muted small">Nothing delegated yet today. Ask yolo for something below.</p>
-                )}
-              </section>
-
-              <section className="card promo">
-                <div>
-                  <h2>Delegate it, don&apos;t juggle it</h2>
-                  <p>Tell yolo what you need. You approve before anything is sent.</p>
-                  <button className="pill-btn" onClick={() => setAskOpen(true)}>✦ Ask yolo</button>
-                </div>
-                <Buddy />
-              </section>
-
-              <div className="tiles">
-                <Tile tone="blue" title="Approvals" sub={`${pending.length} waiting`} onClick={() => setScreen("approvals")} art={<Icon d="M5 13l4 4L19 7" big />} />
-                <Tile tone="yellow" title="Workflows" sub={`${running.length} in motion`} onClick={() => setScreen("ask")} art={<Icon d="M13 2L3 14h9l-1 8 10-12h-9z" big />} />
-                <Tile tone="mint" title="Tasks" sub={`${openTasks.length} open`} onClick={() => setScreen("tasks")} art={<Icon d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" big />} />
-                <Tile tone="lilac" title="Activity" sub="What yolo did" onClick={() => setScreen("activity")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" big />} />
-                <Tile tone="pink" title="Write an email" sub="AI drafts, you send" onClick={() => compose()} art={<Icon d="M4 6h16v12H4zM4 7l8 6 8-6" big />} />
-                <Tile tone="blue" title="Applications" sub={`${s.applications.filter((a) => a.status !== "rejected").length} active`} onClick={() => setScreen("apps")} art={<Icon d="M4 7h16v12H4zM9 7V5h6v2" big />} />
-                <Tile tone="yellow" title="Money & deadlines" sub={`${s.money.filter((m) => !m.done).length} to watch`} onClick={() => setScreen("money")} art={<Icon d="M3 7h18v10H3zM7 12h.01M17 12h.01M12 9.5a2.5 2.5 0 110 5 2.5 2.5 0 010-5z" big />} />
-                <Tile tone="mint" title="Focus timer" sub="Earn +15 per session" onClick={() => setScreen("focus")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18zM9 2h6" big />} />
-              </div>
-            </div>
-            <aside className="home-side"><Schedule agenda={s.agenda} /></aside>
-          </div>
+          <HomeView
+            s={s}
+            brief={brief}
+            pending={pending.length}
+            todaySteps={todaySteps}
+            doneCount={doneCount}
+            openTasks={openTasks}
+            go={setScreen}
+            compose={compose}
+            onAsk={() => setAskOpen("type")}
+            onRefreshBrief={() => loadBrief(true)}
+            onToggleTask={(t) => act(() => api("/api/tasks", { id: t.id, done: !t.done }, "PATCH"), t.done ? undefined : "Nice, ticked off ✓")}
+          />
         )}
 
         {s && screen === "schedule" && <Schedule agenda={s.agenda} onBack={() => setScreen("home")} />}
@@ -365,7 +328,7 @@ export default function Home() {
           <div className="ask-sheet" onClick={(e) => e.stopPropagation()}>
             <span className="grab" aria-hidden />
             <h2>What should I get moving?</h2>
-            <AskBox busy={busy} onSend={(r) => send(r)} autoFocus />
+            <AskBox busy={busy} onSend={(r) => send(r)} autoFocus={askOpen === "type"} listen={askOpen === "voice"} />
           </div>
         </div>
       )}
@@ -374,10 +337,15 @@ export default function Home() {
         <span className="side-logo"><Mark />yolo</span>
         <NavBtn on={screen === "home"} onClick={() => setScreen("home")} label="Home" d="M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1z" />
         <NavBtn on={screen === "schedule"} onClick={() => setScreen("schedule")} label="Schedule" d="M4 6h16v14H4zM4 10h16M9 3v4M15 3v4" />
-        <button className="ask-fab" aria-label="Ask yolo" onClick={() => setAskOpen(true)}>
-          <Icon d="M12 5v14M5 12h14" />
-          <span className="fab-text">Ask yolo <kbd>/</kbd></span>
-        </button>
+        <div className="dock-core">
+          <button className="ask-fab" aria-label="Ask yolo" onClick={() => setAskOpen("type")}>
+            <Icon d="M12 5v14M5 12h14" />
+            <span className="fab-text">Ask yolo <kbd>/</kbd></span>
+          </button>
+          <button className="dock-mic" aria-label="Ask yolo by voice" onClick={() => setAskOpen("voice")}>
+            <Icon d="M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
+          </button>
+        </div>
         <NavBtn on={screen === "approvals"} onClick={() => setScreen("approvals")} label="Approve" d="M5 13l4 4L19 7" dot={pending.length > 0} />
         <NavBtn on={screen === "tasks"} onClick={() => setScreen("tasks")} label="Tasks" d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />
         <NavBtn on={screen === "activity"} onClick={() => setScreen("activity")} label="Activity" d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" desktopOnly />
@@ -387,7 +355,7 @@ export default function Home() {
   );
 }
 
-function AskBox({ onSend, busy, autoFocus }: { onSend: (r: string) => void; busy: boolean; autoFocus?: boolean }) {
+function AskBox({ onSend, busy, autoFocus, listen }: { onSend: (r: string) => void; busy: boolean; autoFocus?: boolean; listen?: boolean }) {
   const [v, setV] = useState("");
   return (
     <form
@@ -404,7 +372,7 @@ function AskBox({ onSend, busy, autoFocus }: { onSend: (r: string) => void; busy
       </div>
       <div className="composer">
         <input autoFocus={autoFocus} value={v} onChange={(e) => setV(e.target.value)} placeholder="Ask yolo to… (or tap the mic)" aria-label="Ask yolo" maxLength={2000} />
-        <Mic onText={(t) => setV((p) => (p ? `${p} ${t}` : t))} />
+        <Mic auto={listen} onText={(t) => setV((p) => (p ? `${p} ${t}` : t))} />
         <button type="submit" className="icon-btn send" aria-label="Send" disabled={busy}><Icon d="M12 19V5M5 12l7-7 7 7" /></button>
       </div>
     </form>
@@ -706,12 +674,16 @@ function Compose({ seed, busy, onBack, onSent, act }: { seed: ComposeSeed; busy:
 }
 
 /** Voice input with the browser's speech recognition (Chrome, Edge, Safari). Hidden where unsupported. */
-function Mic({ onText }: { onText: (t: string) => void }) {
+function Mic({ onText, auto }: { onText: (t: string) => void; auto?: boolean }) {
   const [on, setOn] = useState(false);
   const [ok, setOk] = useState(false);
   useEffect(() => setOk("webkitSpeechRecognition" in window || "SpeechRecognition" in window), []);
+  useEffect(() => {
+    if (ok && auto) listen(); // opened from the dock's mic: start listening straight away
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ok, auto]);
   if (!ok) return null;
-  const listen = () => {
+  function listen() {
     const W = window as unknown as Record<string, new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void }>;
     const r = new (W.SpeechRecognition ?? W.webkitSpeechRecognition)();
     r.lang = "en-IN";
@@ -720,7 +692,7 @@ function Mic({ onText }: { onText: (t: string) => void }) {
     r.onend = r.onerror = () => setOn(false);
     setOn(true);
     r.start();
-  };
+  }
   return (
     <button type="button" className={`icon-btn mic ${on ? "live" : ""}`} aria-label={on ? "Listening…" : "Speak instead of typing"} aria-pressed={on} onClick={listen} disabled={on}>
       <Icon d="M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
@@ -919,16 +891,212 @@ function InviteGate({ onJoined }: { onJoined: () => void }) {
   );
 }
 
-function Tile({ tone, title, sub, art, onClick }: { tone: string; title: string; sub: string; art: React.ReactNode; onClick: () => void }) {
+type Filter = "all" | "today" | "money" | "work" | "waiting";
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "today", label: "Today" },
+  { id: "waiting", label: "Needs you" },
+  { id: "work", label: "Work" },
+  { id: "money", label: "Money" },
+];
+
+/** Soft pastel light that drifts behind the app, tinted by the time of day and leaning toward the pointer. */
+function Aurora() {
+  const [phase, setPhase] = useState("day");
+  useEffect(() => {
+    const h = new Date().getHours();
+    setPhase(h >= 5 && h < 11 ? "dawn" : h < 17 ? "day" : h < 21 ? "dusk" : "night");
+    let raf = 0;
+    const move = (e: PointerEvent) => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        document.documentElement.style.setProperty("--mx", String(e.clientX / innerWidth - 0.5));
+        document.documentElement.style.setProperty("--my", String(e.clientY / innerHeight - 0.5));
+      });
+    };
+    addEventListener("pointermove", move, { passive: true });
+    return () => removeEventListener("pointermove", move);
+  }, []);
   return (
-    <button className={`tile ${tone}`} onClick={onClick}>
-      <span className="tile-title">{title}</span>
-      <span className="tile-sub">{sub}</span>
-      <span className="tile-art">{art}</span>
-      <span className="go-arrow"><Icon d="M7 17L17 7M9 7h8v8" /></span>
-    </button>
+    <div className={`aurora ${phase}`} aria-hidden>
+      <i className="a1" />
+      <i className="a2" />
+      <i className="a3" />
+    </div>
   );
 }
+
+type HomeProps = {
+  s: State;
+  brief: Brief | null;
+  pending: number;
+  todaySteps: Workflow["steps"];
+  doneCount: number;
+  openTasks: Task[];
+  go: (s: Screen) => void;
+  compose: (sd?: ComposeSeed) => void;
+  onAsk: () => void;
+  onRefreshBrief: () => void;
+  onToggleTask: (t: Task) => void;
+};
+
+function HomeView({ s, brief, pending, todaySteps, doneCount, openTasks, go, compose, onAsk, onRefreshBrief, onToggleTask }: HomeProps) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const pick = (f: Filter) => {
+    const run = () => flushSync(() => setFilter(f));
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => void };
+    // tiles glide to their new places when the filter changes, where the browser supports it
+    if (doc.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) doc.startViewTransition(run);
+    else run();
+  };
+  const show = (...groups: Filter[]) => filter === "all" || groups.includes(filter);
+
+  const now = new Date();
+  const next = s.agenda.filter((e) => Date.parse(e.end) > now.getTime()).sort((a, b) => a.start.localeCompare(b.start))[0];
+  const money = s.money.filter((m) => !m.done && m.date).sort((a, b) => a.date!.localeCompare(b.date!));
+  const soon = money[0];
+  const soonDays = soon ? Math.ceil((Date.parse(soon.date!) - now.getTime()) / 864e5) : 0;
+  const apps = s.applications.filter((a) => a.status !== "rejected");
+  const tasks = openTasks.filter((t) => t.source !== "followup").sort((a, b) => (a.due ?? "~").localeCompare(b.due ?? "~")).slice(0, 3);
+  const r = s.rewards;
+  const lv = level(r.points);
+  const words = greeting().split(" ");
+
+  return (
+    <div className="homeview">
+      <h1 className="greet" aria-label={`${greeting()}${s.user.name !== "there" ? `, ${s.user.name}` : ""}`}>
+        {words.map((w, i) => (
+          <span key={w} className="gw" style={{ "--i": i } as React.CSSProperties} aria-hidden>{w}</span>
+        ))}
+        {s.user.name !== "there" && <span className="gname" aria-hidden>{s.user.name}</span>}
+      </h1>
+
+      <div className="pills" role="tablist" aria-label="Show">
+        {FILTERS.map((f) => (
+          <button key={f.id} role="tab" aria-selected={filter === f.id} className={`pill ${filter === f.id ? "on" : ""}`} onClick={() => pick(f.id)}>
+            {f.label}
+            {f.id === "waiting" && pending > 0 && <b className="pill-count">{pending}</b>}
+          </button>
+        ))}
+      </div>
+
+      <div className="bento">
+        {show("today") && brief && (
+          <div className="b b-brief" style={{ viewTransitionName: "t-brief" }}>
+            <BriefCard brief={brief} waiting={pending} onRefresh={onRefreshBrief} onApprovals={() => go("approvals")} onReply={(m, body) => compose({ to: m.from.match(/<(.+)>/)?.[1] ?? m.from, subject: m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, body, threadId: m.threadId })} />
+          </div>
+        )}
+
+        {show("today") && (
+          <button className="b b-date" style={{ viewTransitionName: "t-date" }} onClick={() => go("schedule")} aria-label="Open your schedule">
+            <span className="d-day">{now.toLocaleDateString("en-IN", { weekday: "long" })}</span>
+            <span className="d-num">{now.getDate()}</span>
+            <span className="d-mon">{now.toLocaleDateString("en-IN", { month: "long" })}</span>
+            <span className="d-next">{next ? <>Next: <b>{next.title}</b> at {time(next.start)}</> : "Nothing else on your calendar today"}</span>
+          </button>
+        )}
+
+        {show("today", "waiting") && (
+          <button className={`b b-wait ${pending ? "hot" : ""}`} style={{ viewTransitionName: "t-wait" }} onClick={() => go("approvals")}>
+            <span className="big-n">{pending}</span>
+            <span className="b-label">{pending === 1 ? "thing needs your OK" : "things need your OK"}</span>
+          </button>
+        )}
+
+        {show("today", "work") && (
+          <div className="b b-tasks" style={{ viewTransitionName: "t-tasks" }}>
+            <div className="b-head">
+              <h2 className="b-title">To-do</h2>
+              <button className="link small" onClick={() => go("tasks")}>All {openTasks.length}</button>
+            </div>
+            {tasks.length ? (
+              <ul className="ticks">
+                {tasks.map((t) => (
+                  <li key={t.id}>
+                    <button className="tick" role="checkbox" aria-checked={t.done} onClick={() => onToggleTask(t)}>
+                      <span className="box" aria-hidden />
+                      <span className="t-text">{t.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted small">Nothing open. Ask yolo to plan your week.</p>
+            )}
+          </div>
+        )}
+
+        {show("today") && (
+          <button className="b b-flow" style={{ viewTransitionName: "t-flow" }} onClick={() => go("ask")}>
+            <span className="b-title">Today with yolo</span>
+            <span className="flow-n"><b>{doneCount}</b>/{todaySteps.length} steps done</span>
+            <span className="segments" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(todaySteps.length, 10))}, 1fr)` }} aria-hidden>
+              {(todaySteps.length ? todaySteps.slice(0, 10) : [null]).map((x, i) => <span key={x?.id ?? i} className={`seg s${i % 5} ${x?.status === "done" ? "done" : ""}`} />)}
+            </span>
+          </button>
+        )}
+
+        {show("today") && (
+          <button className="b b-focus" style={{ viewTransitionName: "t-focus" }} onClick={() => go("focus")}>
+            <svg className="ring" viewBox="0 0 44 44" aria-hidden><circle cx="22" cy="22" r="18" /><circle className="arc" cx="22" cy="22" r="18" /></svg>
+            <span className="b-title">Focus</span>
+            <span className="b-label">25 min, +15 points</span>
+          </button>
+        )}
+
+        {show("money") && (
+          <button className="b b-money" style={{ viewTransitionName: "t-money" }} onClick={() => go("money")}>
+            <span className="b-title">Money &amp; deadlines</span>
+            {soon ? (
+              <span className="money-line">
+                <b>{soon.merchant}</b> {soon.kind === "order" ? "return closes" : soon.kind === "subscription" ? "renews" : "is due"} {soonDays <= 0 ? "today" : soonDays === 1 ? "tomorrow" : `in ${soonDays} days`}
+                {soon.amount ? ` · ${soon.amount}` : ""}
+              </span>
+            ) : (
+              <span className="money-line">Check your email for returns, renewals and bills</span>
+            )}
+            <span className="money-n">{money.length}</span>
+          </button>
+        )}
+
+        {show("work") && (
+          <button className="b b-apps" style={{ viewTransitionName: "t-apps" }} onClick={() => go("apps")}>
+            <span className="b-title">Applications</span>
+            <span className="big-n">{apps.length}</span>
+            <span className="dots" aria-label={`${apps.length} active applications`}>
+              {apps.slice(0, 8).map((a) => <i key={a.id} className={`dot ${APP_TONE[a.status]}`} title={`${a.company}: ${a.status}`} />)}
+            </span>
+          </button>
+        )}
+
+        {show("work") && (
+          <button className="b b-write" style={{ viewTransitionName: "t-write" }} onClick={() => compose()}>
+            <span className="write-word">Write</span>
+            <span className="b-label">an email or WhatsApp. yolo drafts, you send.</span>
+          </button>
+        )}
+
+        {show("work") && (
+          <button className="b b-ask" style={{ viewTransitionName: "t-ask" }} onClick={onAsk}>
+            <span className="b-title">Make me…</span>
+            <span className="b-label">a resume, a 6-slide deck, a week plan</span>
+          </button>
+        )}
+
+        {filter === "all" && (
+          <button className="b b-reward" style={{ viewTransitionName: "t-reward" }} onClick={() => go("me")}>
+            <span className="r-top"><b>Level {lv}</b>{r.streak > 0 && <span className="streak">🔥 {r.streak}-day streak</span>}</span>
+            <span className="lvl-bar" aria-hidden><i style={{ width: `${Math.min(100, ((r.points - (lv - 1) ** 2 * 25) / (lv * lv * 25 - (lv - 1) ** 2 * 25)) * 100)}%` }} /></span>
+            <span className="b-label">{r.points} points · {r.badges.length} badge{r.badges.length === 1 ? "" : "s"}</span>
+          </button>
+        )}
+      </div>
+
+      <aside className="home-side"><Schedule agenda={s.agenda} /></aside>
+    </div>
+  );
+}
+
 
 function Back({ title, onBack }: { title: string; onBack: () => void }) {
   return (

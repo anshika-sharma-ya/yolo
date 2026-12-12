@@ -59,7 +59,8 @@ test("practice loop: plan → approve → verify → follow-up → reply closes 
   assert.ok(fu?.check?.to === "careers@kitelabs.example", "follow-up only for the email that asked for something");
   await sweepFollowUps(ctxFor(doc), 0);
   assert.equal(fu.done, false);
-  doc.mock.inbox.push({ id: "r", threadId: "t2", from: "HR <careers@kitelabs.example>", subject: "Re", snippet: "Thursday works", date: new Date(Date.now() + 1000).toISOString(), important: true });
+  await new Promise((r) => setTimeout(r, 5)); // the reply arrives after the email was sent
+  doc.mock.inbox.push({ id: "r", threadId: "t2", from: "HR <careers@kitelabs.example>", subject: "Re", snippet: "Thursday works", date: new Date().toISOString(), important: true });
   await sweepFollowUps(ctxFor(doc), 0);
   assert.equal(fu.done, true);
 });
