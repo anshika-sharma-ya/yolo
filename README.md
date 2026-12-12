@@ -10,7 +10,7 @@ npm run dev        # http://localhost:3000
 npm test           # engine + Google client self-checks
 ```
 
-Works with no setup in **practice mode**: a practice inbox and calendar, and built-in plans for the signature workflows. For AI planning and writing, copy `.env.example` to `.env.local` and add `ANTHROPIC_API_KEY`, or a free `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com). Claude is used when both are set.
+Works with no setup in **practice mode**: a practice inbox and calendar, and built-in plans for the signature workflows. For AI planning and writing, copy `.env.example` to `.env.local` and add `ANTHROPIC_API_KEY`, a free `GROQ_API_KEY` from [Groq](https://console.groq.com/keys), or a `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com). They're tried in that order, and a provider that fails falls through to the next.
 
 ### Connect real Gmail + Calendar
 
@@ -51,7 +51,7 @@ Then add `APP_URL=https://yolo.<you>.workers.dev` (`npx wrangler secret put APP_
 | Money & deadlines (returns, renewals, bills) | `lib/money.ts` |
 | Resume (.docx) and slides (.pptx) | `lib/docs.ts` |
 | Points, streaks, badges | `lib/rewards.ts` |
-| AI calls: Claude, else Gemini (planner, writer, brief, trackers) | `lib/ai.ts` |
+| AI calls: Claude → Groq → Gemini with fall-through (planner, writer, brief, trackers) | `lib/ai.ts` |
 | Per-user storage (Neon Postgres, or JSON files in `.data/`) | `lib/store.ts` |
 | API routes | `app/api/*` |
 | App UI (phone first, sidebar on laptop) | `app/page.tsx`, `app/globals.css` |

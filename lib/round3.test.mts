@@ -10,7 +10,7 @@ process.env.YOLO_DATA_DIR = path.join(mkdtempSync(path.join(tmpdir(), "yolo-")),
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.GEMINI_API_KEY;
 
-const { askAI, aiName, toGeminiSchema } = await import("./ai");
+const { askAI, aiName, toGeminiSchema, toStrictSchema } = await import("./ai");
 const { ctxFor, decide, runDue, startWorkflow, timing } = await import("./engine");
 const { smartReplies } = await import("./features");
 const { buildMime } = await import("./google");
@@ -173,5 +173,51 @@ test("AI failure (e.g. Gemini free tier refused) falls back to built-in rules ev
     globalThis.fetch = real;
     console.warn = warn;
     delete process.env.GEMINI_API_KEY;
+  }
+});
+
+test("Groq: strict schema, request shape, and falling through a failing Gemini", async () => {
+  const S = z.object({ a: z.string(), b: z.string().nullable(), list: z.array(z.object({ x: z.number() })).max(3) });
+  const js = toStrictSchema(z.toJSONSchema(S)) as Record<string, any>;
+  assert.deepEqual(js.required, ["a", "b", "list"]);
+  assert.equal(js.additionalProperties, false);
+  assert.equal(js.properties.list.maxItems, undefined);
+  assert.equal(js.properties.list.items.additionalProperties, false);
+
+  process.env.GEMINI_API_KEY = "g";
+  process.env.GROQ_API_KEY = "q";
+  assert.equal(aiName(), "groq", "Groq comes before Gemini");
+  const real = globalThis.fetch;
+  const hosts: string[] = [];
+  let body: any;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    hosts.push(new URL(url).host);
+    if (url.includes("groq")) {
+      body = JSON.parse(init.body as string);
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"a":"hi","b":null,"list":[]}' } }] }));
+    }
+    return new Response(JSON.stringify({ error: { message: "free tier not available" } }), { status: 403 });
+  }) as typeof fetch;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.deepEqual(await askAI(S, "s", "u"), { a: "hi", b: null, list: [] });
+    assert.equal(body.response_format.json_schema.strict, true);
+    assert.equal(body.model, "openai/gpt-oss-120b");
+    assert.deepEqual(hosts, ["api.groq.com"], "Gemini is not called when Groq works");
+    hosts.length = 0;
+    globalThis.fetch = (async (url: string) => {
+      hosts.push(new URL(url).host);
+      return url.includes("groq")
+        ? new Response(JSON.stringify({ error: { message: "down" } }), { status: 503 })
+        : new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"a":"g","b":null,"list":[]}' }] } }] }));
+    }) as typeof fetch;
+    assert.equal((await askAI(S, "s", "u")).a, "g", "falls through to Gemini when Groq fails");
+    assert.deepEqual(hosts, ["api.groq.com", "generativelanguage.googleapis.com"]);
+  } finally {
+    globalThis.fetch = real;
+    console.warn = warn;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
   }
 });
