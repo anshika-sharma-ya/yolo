@@ -19,12 +19,24 @@ Works with no setup in **practice mode**: a practice inbox and calendar, and bui
 3. While the OAuth consent screen is in Testing, add yourself (and beta users) as test users.
 4. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `YOLO_SECRET` (`openssl rand -base64 32`) in `.env.local`, then open **Me → Connect Google**.
 
+### Deploy to Cloudflare Workers
+
+Uses the [OpenNext Cloudflare adapter](https://opennext.js.org/cloudflare). Production needs `DATABASE_URL` (Workers have no disk).
+
+```bash
+npx wrangler login                 # once, opens the browser
+npx wrangler secret bulk .env.local   # uploads your keys as Worker secrets
+npm run deploy                     # build + deploy → https://yolo.<you>.workers.dev
+```
+
+Then add `APP_URL=https://yolo.<you>.workers.dev` (`npx wrangler secret put APP_URL`) and add `https://yolo.<you>.workers.dev/api/google/callback` as a redirect URI in your Google OAuth client. `npm run preview` runs the Worker locally.
+
 ### Private beta
 
 - **Storage:** set `DATABASE_URL` to a Neon connection string. The `yolo_users` table is created automatically.
 - **Invites:** set `YOLO_INVITE_CODES=code1,code2`. New visitors see an invite screen; existing users are unaffected.
 - **Feedback:** testers rate yolo under **Me**. Read it all with `curl -H "x-admin-key: $YOLO_ADMIN_KEY" <url>/api/admin/feedback`.
-- **Background follow-ups:** on Vercel, set `CRON_SECRET`; `vercel.json` runs the check daily at 09:00 IST (Hobby plans allow one cron run a day).
+- **Background jobs:** set `CRON_SECRET`; on Cloudflare a Cron Trigger (`wrangler.jsonc`) runs follow-up checks and scheduled sends every 10 minutes.
 - **Their data:** testers can download or delete everything from **Me → Your data**. Delete also revokes Google access.
 
 ## How it works
@@ -60,4 +72,4 @@ Reliability: every send and calendar change is checked with the provider afterwa
 ### What yolo can't do (by design or by platform)
 - **Cancel subscriptions, UPI autopay or start returns:** shops and UPI apps offer no API for this. yolo reminds you a day before, opens the right page, or drafts the email.
 - **Send WhatsApp messages itself:** personal WhatsApp has no API. yolo opens WhatsApp with the message typed in; you tap Send.
-- **Scheduled sends on Vercel Hobby:** cron runs once a day there. Sends also go out whenever the app is open. For exact times, point a free scheduler (e.g. cron-job.org) at `/api/cron/followups` every 5 minutes with `Authorization: Bearer $CRON_SECRET`.
+- **Exact-minute sends:** scheduled emails go out within ~10 minutes of their time (the cron interval), or as soon as the app is opened.
