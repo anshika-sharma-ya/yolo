@@ -3,7 +3,7 @@
 import { AlignmentType, BorderStyle, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import PptxGenJS from "pptxgenjs";
 import { z } from "zod";
-import { askAI, hasAI } from "./ai";
+import { aiFailed, askAI, hasAI } from "./ai";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -23,12 +23,14 @@ const Resume = z.object({
 type ResumeData = z.infer<typeof Resume>;
 
 async function resumeContent(details: string, name?: string): Promise<ResumeData> {
-  if (hasAI()) {
-    return askAI(
+  if (hasAI()) try {
+    return await askAI(
       Resume,
       "Write a one-page resume for a student or early-career professional from their details. Strong action verbs, numbers where the details give them, no invented employers, degrees, dates or numbers: if something isn't given, leave it out. Order sections by strength.",
       `${name ? `Name: ${name}\n` : ""}Details:\n${details}`,
     );
+  } catch (e) {
+    aiFailed(e);
   }
   // drop the request itself ("make my resume:", "email it to … tomorrow"), keep the facts
   const lines = details
@@ -79,8 +81,10 @@ const Deck = z.object({
 type DeckData = z.infer<typeof Deck>;
 
 async function deckContent(topic: string, count: number): Promise<DeckData> {
-  if (hasAI()) {
-    return askAI(Deck, `Write a clear ${count}-slide presentation for a student or young professional. Short bullets (max ~10 words), one idea per slide, a closing slide with takeaways. Speaker notes say what to explain.`, `Topic and details:\n${topic}`);
+  if (hasAI()) try {
+    return await askAI(Deck, `Write a clear ${count}-slide presentation for a student or young professional. Short bullets (max ~10 words), one idea per slide, a closing slide with takeaways. Speaker notes say what to explain.`, `Topic and details:\n${topic}`);
+  } catch (e) {
+    aiFailed(e);
   }
   const parts = topic.split(/\n|;|,| and /).map((p) => p.trim()).filter((p) => p.length > 2);
   const title = parts[0]?.replace(/^(make|create|build)\s+(an?\s+)?(ppt|presentation|deck|slides?)\s+(on|about)\s+/i, "") ?? topic;

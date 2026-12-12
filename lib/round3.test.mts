@@ -153,3 +153,25 @@ test("smart replies offline", async () => {
   const r = await smartReplies({ id: "1", threadId: "t", from: "HR", subject: "chat?", snippet: "share your availability", date: "", important: true }, []);
   assert.equal(r.length, 3);
 });
+
+test("AI failure (e.g. Gemini free tier refused) falls back to built-in rules everywhere", async () => {
+  process.env.GEMINI_API_KEY = "k";
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: { message: "The Gemini API free tier is not available for this project." } }), { status: 403 })) as typeof fetch;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const doc = newUserDoc(crypto.randomUUID());
+    const wf = await startWorkflow(ctxFor(doc), "Check my returns, renewals and bills");
+    assert.equal(wf.status, "completed", "built-in plan ran");
+    assert.ok(doc.money!.length >= 3, "money scan used the offline extractor");
+    assert.ok(doc.activity.some((e) => /AI unavailable, used a built-in plan: Gemini 403/.test(e.message)));
+    const { composeEmail } = await import("./features");
+    const d = await composeEmail({ to: "riya@example.com", prompt: "tell her I'm in", prefs: [] });
+    assert.match(d.body, /^Hi Riya/);
+  } finally {
+    globalThis.fetch = real;
+    console.warn = warn;
+    delete process.env.GEMINI_API_KEY;
+  }
+});

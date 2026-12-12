@@ -8,6 +8,11 @@ const claudeKey = () => !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPI
 export const aiName = (): "claude" | "gemini" | null => (claudeKey() ? "claude" : process.env.GEMINI_API_KEY ? "gemini" : null);
 export const hasAI = () => aiName() !== null;
 
+/** An AI call failed (quota, billing, outage): log why; the caller then uses its built-in fallback. */
+export function aiFailed(e: unknown) {
+  console.warn(`AI unavailable, using built-in rules: ${(e as Error).message}`);
+}
+
 /** Asks the configured model for JSON matching `schema`. Throws if it refuses or returns nothing usable. */
 export async function askAI<S extends z.ZodTypeAny>(schema: S, system: string, user: string, maxTokens = 8000): Promise<z.infer<S>> {
   if (aiName() === "gemini") return askGemini(schema, system, user, maxTokens);

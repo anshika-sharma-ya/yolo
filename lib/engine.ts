@@ -82,7 +82,7 @@ export async function startWorkflow(ctx: Ctx, request: string): Promise<Workflow
     Object.assign(wf, { title: plan.title, summary: plan.summary, kind: plan.kind, question: plan.question });
     wf.steps = plan.steps.map((s) => ({ id: id(), tool: s.tool, description: s.description, args: s.args, status: "pending", attempts: 0 }));
     log(doc, { workflowId: wf.id, kind: "plan", message: `Planned ${wf.steps.length} steps (${source} planner)` });
-    for (const d of dropped) log(doc, { workflowId: wf.id, kind: "error", ok: false, message: `Rejected an invalid step: ${d}` });
+    for (const d of dropped) log(doc, { workflowId: wf.id, kind: "error", ok: false, message: d.startsWith("AI unavailable") ? d : `Rejected an invalid step: ${d}` });
   } catch (e) {
     wf.status = "failed";
     log(doc, { workflowId: wf.id, kind: "error", ok: false, message: `Planning failed: ${(e as Error).message}` });

@@ -1,6 +1,6 @@
 // Turns a request into a structured plan. Uses Claude when credentials are set, otherwise the offline planners.
 import { z } from "zod";
-import { askAI, hasAI } from "./ai";
+import { aiFailed, askAI, hasAI } from "./ai";
 import { describeTools, isTool, TOOL_NAMES, TOOLS } from "./tools";
 import { offlinePlan, WORKFLOWS, type Plan, type PlanContext, type PlanStep } from "./workflows";
 
@@ -31,12 +31,18 @@ ${WORKFLOWS.map((w) => `- ${w.kind} (${w.name}): ${w.hint}`).join("\n")}`;
 export async function makePlan(c: PlanContext): Promise<{ plan: Plan; dropped: string[]; source: "ai" | "offline" }> {
   if (!hasAI()) return { plan: offlinePlan(c), dropped: [], source: "offline" };
 
-  const out = await askAI(
-    PlanSchema,
-    SYSTEM,
-    `Now: ${c.now}\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
-    16000,
-  );
+  let out: z.infer<typeof PlanSchema>;
+  try {
+    out = await askAI(
+      PlanSchema,
+      SYSTEM,
+      `Now: ${c.now}\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
+      16000,
+    );
+  } catch (e) {
+    aiFailed(e);
+    return { plan: offlinePlan(c), dropped: [`AI unavailable, used a built-in plan: ${(e as Error).message.slice(0, 160)}`], source: "offline" };
+  }
 
   // the model proposes; deterministic code validates every step before it can run
   const steps: PlanStep[] = [];
