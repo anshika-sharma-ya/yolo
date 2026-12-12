@@ -1,43 +1,59 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { ActivityEvent, Approval, CalEvent, Task, Workflow } from "@/lib/types";
 
-// shortcut: mock data until the agent backend exists (blueprint phase 1 uses mock tools)
-type Approval = { id: number; kind: string; target: string; preview: string; why: string };
-type Screen = "home" | "schedule" | "approvals" | "me";
+type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" | "me";
+type State = {
+  user: { name: string; prefs: string[] };
+  claude: boolean;
+  workflows: Workflow[];
+  approvals: Approval[];
+  activity: ActivityEvent[];
+  tasks: Task[];
+  agenda: CalEvent[];
+};
 
-const APPROVALS: Approval[] = [
-  { id: 1, kind: "Send email", target: "Prof. Mehta", preview: "Hi Professor, thank you for the extension. I'll share the revised report by Friday 5 PM…", why: "Replying to your thread from this morning" },
-  { id: 2, kind: "Move event", target: "Team sync → 7:00 PM", preview: "Clashes with your 6:30 PM dentist slot. Everyone is free at 7:00 PM.", why: "Found a calendar clash" },
-  { id: 3, kind: "Submit application", target: "Design Intern · Kite Labs", preview: "Tailored resume v3 + cover note. Deadline is tomorrow, 11:59 PM.", why: "You asked me to apply this week" },
-];
+const PROMPTS = ["Prep me for tomorrow and handle important emails", "Fix my calendar clashes", "Plan my week"];
+const TONES = ["blue", "pink", "yellow", "lilac", "mint"];
+const MAIL_TOOLS = ["gmail.send", "gmail.draft"];
 
-const DAILY = [
-  { from: "10:00", to: "11:00 am", title: "DSA lab", tone: "blue", people: ["R", "K"] },
-  { from: "14:30", to: "15:00 pm", title: "Call with Riya · hackathon", tone: "pink", people: ["R"] },
-  { from: "18:30", to: "19:00 pm", title: "Dentist", tone: "yellow", people: [] },
-  { from: "19:00", to: "19:45 pm", title: "Team sync (proposed)", tone: "lilac", people: ["A", "M", "S"] },
-];
+const time = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+const initial = (n?: string) => (!n || n === "there" ? "Y" : n[0].toUpperCase());
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+};
 
-const DAYS = [
-  { d: "Sat", n: 21 }, { d: "Sun", n: 22 }, { d: "Mon", n: 23 }, { d: "Tue", n: 24 },
-  { d: "Wed", n: 25 }, { d: "Thu", n: 26 }, { d: "Fri", n: 27 },
-];
-// hours booked per day, drives the week strip bars
-const LOAD = [2, 0, 5, 6, 3, 4, 7];
-const TODAY = 6;
-
-const PROMPTS = ["Prep me for tomorrow", "Handle important emails", "Plan my week", "Track this job link"];
+async function api<T>(url: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> {
+  const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await res.json();
+  if (!res.ok) throw new Error(j.error ?? "Something went wrong");
+  return j;
+}
 
 export default function Home() {
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
-  const [pending, setPending] = useState(APPROVALS);
+  const [state, setState] = useState<State | null>(null);
   const [toast, setToast] = useState("");
   const [askOpen, setAskOpen] = useState(false);
-  const [ask, setAsk] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 3000);
+  };
+  const refresh = useCallback(() => api<State>("/api/state").then(setState).catch((e) => flash(e.message)), []);
 
   useEffect(() => setOnboarded(localStorage.getItem("yolo:onboarded") === "1"), []);
+  useEffect(() => {
+    if (!onboarded) return;
+    refresh();
+    const t = setInterval(() => document.visibilityState === "visible" && refresh(), 20000);
+    return () => clearInterval(t);
+  }, [onboarded, refresh]);
 
   // keyboard: "/" or Ctrl/⌘+K opens Ask, Esc closes it
   useEffect(() => {
@@ -52,14 +68,27 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const flash = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2600);
-  };
-  const decide = (a: Approval, ok: boolean) => {
-    setPending((p) => p.filter((x) => x.id !== a.id));
-    flash(ok ? `Approved: ${a.kind.toLowerCase()}. I'll confirm once it's done.` : `Skipped: ${a.kind.toLowerCase()}`);
-  };
+  async function act(fn: () => Promise<unknown>, ok?: string) {
+    setBusy(true);
+    try {
+      await fn();
+      if (ok) flash(ok);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  }
+  const send = (request: string, answerTo?: string) =>
+    act(async () => {
+      setAskOpen(false);
+      setScreen("ask");
+      const wf = await api<Workflow>("/api/ask", { request, answerTo });
+      flash(wf.status === "blocked" && wf.question ? "yolo has a question for you" : wf.status === "blocked" ? "Plan ready. Some steps need your OK." : wf.status === "completed" ? "Done ✓" : "Plan ready");
+    });
+  const decide = (a: Approval, approve: boolean, args?: Record<string, unknown>) =>
+    act(() => api(`/api/approvals/${a.id}`, { approve, args }), approve ? `Approved: ${a.title.toLowerCase()}` : `Skipped: ${a.title.toLowerCase()}`);
 
   if (onboarded === null) return <div className="splash" />;
   if (!onboarded)
@@ -72,46 +101,53 @@ export default function Home() {
       />
     );
 
-  const cleared = APPROVALS.length - pending.length;
-  const steps = [
-    { label: "Weekly plan", done: true },
-    { label: "Inbox drafts", done: true },
-    { label: "Calendar clash", done: cleared >= 2 },
-    { label: "Email reply", done: cleared >= 1 },
-    { label: "Application", done: cleared >= 3 },
-  ];
-  const doneCount = steps.filter((x) => x.done).length;
+  const s = state;
+  const pending = s?.approvals ?? [];
+  const running = s?.workflows.filter((w) => w.status === "running" || w.status === "blocked") ?? [];
+  const openTasks = s?.tasks.filter((t) => !t.done) ?? [];
+  const todaySteps = s?.workflows.filter((w) => sameDay(new Date(w.createdAt), new Date())).flatMap((w) => w.steps) ?? [];
+  const doneCount = todaySteps.filter((x) => x.status === "done").length;
 
   return (
     <div className="app">
       <header className="top">
         <span className="logo"><Mark />yolo</span>
-        <button className="round" aria-label="Notifications"><Icon d="M6 8a6 6 0 1112 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 004 0" /></button>
+        <button className="round" aria-label="Activity" onClick={() => setScreen("activity")}><Icon d="M6 8a6 6 0 1112 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 004 0" /></button>
         <button className="round" aria-label="Schedule" onClick={() => setScreen("schedule")}><Icon d="M4 6h16v14H4zM4 10h16M9 3v4M15 3v4" /></button>
-        <button className="avatar" aria-label="Your profile" onClick={() => setScreen("me")}>A</button>
+        <button className="avatar" aria-label="Your profile" onClick={() => setScreen("me")}>{initial(s?.user.name)}</button>
       </header>
 
       <main className={`screen ${screen}`}>
-        {screen === "home" && (
+        {!s && <div className="card empty">Loading your day…</div>}
+
+        {s && screen === "home" && (
           <div className="home-grid">
             <div className="home-main">
-              <p className="hello">Good evening, Ansy 👋</p>
+              <p className="hello">{greeting()}{s.user.name !== "there" ? `, ${s.user.name}` : ""} 👋</p>
               <section className="card today-card">
                 <div className="today-head">
                   <div>
                     <span className="eyebrow">Today with yolo</span>
-                    <p className="today-num"><b>{doneCount}</b>/{steps.length} done</p>
+                    <p className="today-num">
+                      <b>{doneCount}</b>/{todaySteps.length || 0} done
+                    </p>
                   </div>
                   <button className="waiting" onClick={() => setScreen("approvals")}>
                     <b>{pending.length}</b> need you
                   </button>
                 </div>
-                <div className="segments" role="img" aria-label={`${doneCount} of ${steps.length} steps done`}>
-                  {steps.map((x, i) => <span key={x.label} className={`seg s${i} ${x.done ? "done" : ""}`} title={x.label} />)}
-                </div>
-                <ul className="step-list">
-                  {steps.map((x) => <li key={x.label} className={x.done ? "done" : ""}>{x.label}</li>)}
-                </ul>
+                {todaySteps.length > 0 ? (
+                  <>
+                    <div className="segments" style={{ gridTemplateColumns: `repeat(${Math.min(todaySteps.length, 10)}, 1fr)` }} role="img" aria-label={`${doneCount} of ${todaySteps.length} steps done`}>
+                      {todaySteps.slice(0, 10).map((x, i) => <span key={x.id} className={`seg s${i % 5} ${x.status === "done" ? "done" : ""}`} title={x.description} />)}
+                    </div>
+                    <ul className="step-list">
+                      {todaySteps.slice(0, 6).map((x) => <li key={x.id} className={x.status === "done" ? "done" : ""}>{x.description}</li>)}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="muted small">Nothing delegated yet today. Ask yolo for something below.</p>
+                )}
               </section>
 
               <section className="card promo">
@@ -125,56 +161,85 @@ export default function Home() {
 
               <div className="tiles">
                 <Tile tone="blue" title="Approvals" sub={`${pending.length} waiting`} onClick={() => setScreen("approvals")} art={<Icon d="M5 13l4 4L19 7" big />} />
-                <Tile tone="yellow" title="Running" sub="2 workflows" onClick={() => flash("Running workflows: coming soon")} art={<Icon d="M13 2L3 14h9l-1 8 10-12h-9z" big />} />
-                <Tile tone="mint" title="Inbox" sub="4 drafts ready" onClick={() => flash("Inbox: coming soon")} art={<Icon d="M3 6h18v12H3zM3 7l9 6 9-6" big />} />
-                <Tile tone="lilac" title="Follow-ups" sub="HR · 3 days" onClick={() => flash("Follow-ups: coming soon")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" big />} />
+                <Tile tone="yellow" title="Workflows" sub={`${running.length} in motion`} onClick={() => setScreen("ask")} art={<Icon d="M13 2L3 14h9l-1 8 10-12h-9z" big />} />
+                <Tile tone="mint" title="Tasks" sub={`${openTasks.length} open`} onClick={() => setScreen("tasks")} art={<Icon d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" big />} />
+                <Tile tone="lilac" title="Activity" sub="What yolo did" onClick={() => setScreen("activity")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" big />} />
               </div>
             </div>
-            {/* on laptops the schedule sits beside the dashboard */}
-            <aside className="home-side"><Schedule /></aside>
+            <aside className="home-side"><Schedule agenda={s.agenda} /></aside>
           </div>
         )}
 
-        {screen === "schedule" && <Schedule onBack={() => setScreen("home")} />}
+        {s && screen === "schedule" && <Schedule agenda={s.agenda} onBack={() => setScreen("home")} />}
 
-        {screen === "approvals" && (
-          <section>
-            <Back title="Your OK" onBack={() => setScreen("home")} />
-            <p className="muted">Nothing is sent until you approve it.</p>
-            {pending.length === 0 && <div className="card empty">All clear. Nothing waiting on you 🎉</div>}
-            {pending.map((a) => (
-              <article key={a.id} className="card approval">
-                <span className="kind">{a.kind}</span>
-                <h3>{a.target}</h3>
-                <p className="preview">{a.preview}</p>
-                <p className="muted small">Why: {a.why}</p>
-                <div className="actions">
-                  <button className="btn ghost" onClick={() => decide(a, false)}>Skip</button>
-                  <button className="btn ghost">Edit</button>
-                  <button className="btn go" onClick={() => decide(a, true)}>Approve</button>
-                </div>
-              </article>
-            ))}
+        {s && screen === "ask" && (
+          <section className="chat">
+            <Back title="Ask yolo" onBack={() => setScreen("home")} />
+            {!s.claude && <p className="note">Practice mode: plans come from built-in templates. Add an ANTHROPIC_API_KEY to plan any request with Claude.</p>}
+            <AskBox busy={busy} onSend={(r) => send(r)} />
+            {busy && <div className="card thinking">Planning… reading your inbox and calendar</div>}
+            {s.workflows.length === 0 && !busy && <div className="card empty">Your requests and yolo&apos;s plans show up here.</div>}
+            {s.workflows.map((w) => <WorkflowCard key={w.id} wf={w} onAnswer={(a) => send(a, w.id)} onOpenApprovals={() => setScreen("approvals")} busy={busy} />)}
           </section>
         )}
 
-        {screen === "me" && (
+        {s && screen === "approvals" && (
+          <section>
+            <Back title="Your OK" onBack={() => setScreen("home")} />
+            <p className="muted">Nothing is sent or changed until you approve it.</p>
+            {pending.length === 0 && <div className="card empty">All clear. Nothing waiting on you 🎉</div>}
+            {pending.map((a) => <ApprovalCard key={a.id} a={a} busy={busy} onDecide={decide} />)}
+          </section>
+        )}
+
+        {s && screen === "tasks" && (
+          <Tasks
+            tasks={s.tasks}
+            onBack={() => setScreen("home")}
+            onAdd={(title) => act(() => api("/api/tasks", { title }), "Task added")}
+            onToggle={(t) => act(() => api("/api/tasks", { id: t.id, done: !t.done }, "PATCH"))}
+          />
+        )}
+
+        {s && screen === "activity" && (
+          <section>
+            <Back title="Activity" onBack={() => setScreen("home")} />
+            <p className="muted">Everything yolo read, planned, drafted or changed, newest first.</p>
+            <ol className="card log">
+              {s.activity.map((e) => (
+                <li key={e.id} className={`ev ${e.kind} ${e.ok === false ? "bad" : ""}`}>
+                  <span className="ev-dot" />
+                  <div>
+                    <p>{e.message}</p>
+                    <span className="time">{new Date(e.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}{e.tool ? ` · ${e.tool}` : ""}</span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+
+        {s && screen === "me" && (
           <section>
             <Back title="Me" onBack={() => setScreen("home")} />
             <div className="card me">
-              <span className="avatar xl">A</span>
-              <h3>Ansy</h3>
-              <p className="muted">Connections, memory and permissions will live here.</p>
-              <button
-                className="btn ghost"
-                onClick={() => {
-                  localStorage.removeItem("yolo:onboarded");
-                  setOnboarded(false);
-                }}
-              >
-                Show welcome again
-              </button>
+              <span className="avatar xl">{initial(s.user.name)}</span>
+              <h3>{s.user.name === "there" ? "You" : s.user.name}</h3>
+              <p className="muted small">{s.claude ? "Planning with Claude" : "Practice mode: built-in plans"} · Practice inbox and calendar</p>
             </div>
+            <div className="card">
+              <h3 className="card-title">What yolo remembers</h3>
+              <ul className="prefs">{s.user.prefs.map((p) => <li key={p}>{p}</li>)}</ul>
+            </div>
+            <button
+              className="btn ghost wide"
+              onClick={() => {
+                localStorage.removeItem("yolo:onboarded");
+                setOnboarded(false);
+              }}
+            >
+              Show welcome again
+            </button>
           </section>
         )}
       </main>
@@ -183,29 +248,11 @@ export default function Home() {
 
       {askOpen && (
         <div className="scrim" onClick={() => setAskOpen(false)}>
-          <form
-            className="ask-sheet"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
-              e.preventDefault();
-              setAskOpen(false);
-              if (ask) flash("Got it. Planning steps, I'll show you before acting.");
-              setAsk("");
-            }}
-          >
+          <div className="ask-sheet" onClick={(e) => e.stopPropagation()}>
             <span className="grab" aria-hidden />
             <h2>What should I get moving?</h2>
-            <div className="prompts">
-              {PROMPTS.map((p) => (
-                <button type="button" key={p} className="chip" onClick={() => setAsk(p)}>{p}</button>
-              ))}
-            </div>
-            <div className="composer">
-              <input autoFocus value={ask} onChange={(e) => setAsk(e.target.value)} placeholder="Ask yolo to…" aria-label="Ask yolo" />
-              <button type="button" className="icon-btn" aria-label="Speak instead"><Icon d="M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" /></button>
-              <button type="submit" className="icon-btn send" aria-label="Send"><Icon d="M12 19V5M5 12l7-7 7 7" /></button>
-            </div>
-          </form>
+            <AskBox busy={busy} onSend={(r) => send(r)} autoFocus />
+          </div>
         </div>
       )}
 
@@ -218,9 +265,140 @@ export default function Home() {
           <span className="fab-text">Ask yolo <kbd>/</kbd></span>
         </button>
         <NavBtn on={screen === "approvals"} onClick={() => setScreen("approvals")} label="Approve" d="M5 13l4 4L19 7" dot={pending.length > 0} />
-        <NavBtn on={screen === "me"} onClick={() => setScreen("me")} label="Me" d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0" />
+        <NavBtn on={screen === "tasks"} onClick={() => setScreen("tasks")} label="Tasks" d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />
+        <NavBtn on={screen === "activity"} onClick={() => setScreen("activity")} label="Activity" d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" desktopOnly />
+        <NavBtn on={screen === "me"} onClick={() => setScreen("me")} label="Me" d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0" desktopOnly />
       </nav>
     </div>
+  );
+}
+
+function AskBox({ onSend, busy, autoFocus }: { onSend: (r: string) => void; busy: boolean; autoFocus?: boolean }) {
+  const [v, setV] = useState("");
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (v.trim().length > 1 && !busy) {
+          onSend(v.trim());
+          setV("");
+        }
+      }}
+    >
+      <div className="prompts">
+        {PROMPTS.map((p) => <button type="button" key={p} className="chip" onClick={() => setV(p)}>{p}</button>)}
+      </div>
+      <div className="composer">
+        <input autoFocus={autoFocus} value={v} onChange={(e) => setV(e.target.value)} placeholder="Ask yolo to…" aria-label="Ask yolo" maxLength={2000} />
+        <button type="submit" className="icon-btn send" aria-label="Send" disabled={busy}><Icon d="M12 19V5M5 12l7-7 7 7" /></button>
+      </div>
+    </form>
+  );
+}
+
+const STATUS_LABEL: Record<string, string> = { running: "running", blocked: "needs you", paused: "paused", failed: "failed", completed: "done ✓", cancelled: "cancelled" };
+const STEP_ICON: Record<string, string> = { pending: "○", waiting_approval: "•", done: "✓", failed: "!", skipped: "–" };
+
+function WorkflowCard({ wf, onAnswer, onOpenApprovals, busy }: { wf: Workflow; onAnswer: (a: string) => void; onOpenApprovals: () => void; busy: boolean }) {
+  const [ans, setAns] = useState("");
+  const waiting = wf.steps.some((x) => x.status === "waiting_approval");
+  return (
+    <article className="wf">
+      <p className="bubble">{wf.request.split("\n")[0]}</p>
+      <div className="card wf-card">
+        <div className="wf-head">
+          <h3>{wf.title}</h3>
+          <span className={`state ${wf.status}`}>{STATUS_LABEL[wf.status]}</span>
+        </div>
+        {wf.summary && <p className="muted small">{wf.summary}</p>}
+        {wf.question && wf.status === "blocked" && (
+          <form
+            className="question"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (ans.trim()) onAnswer(ans.trim());
+            }}
+          >
+            <p>{wf.question}</p>
+            <div className="composer">
+              <input value={ans} onChange={(e) => setAns(e.target.value)} placeholder="Your answer" aria-label="Answer yolo's question" />
+              <button className="icon-btn send" aria-label="Send answer" disabled={busy}><Icon d="M12 19V5M5 12l7-7 7 7" /></button>
+            </div>
+          </form>
+        )}
+        <ol className="steps">
+          {wf.steps.map((x) => (
+            <li key={x.id} className={x.status}>
+              <span className="step-ic" aria-hidden>{STEP_ICON[x.status]}</span>
+              <span>
+                {x.description}
+                {x.error && <em className="err"> · {x.error}</em>}
+              </span>
+            </li>
+          ))}
+        </ol>
+        {waiting && <button className="btn go wide" onClick={onOpenApprovals}>Review what needs your OK</button>}
+      </div>
+    </article>
+  );
+}
+
+function ApprovalCard({ a, busy, onDecide }: { a: Approval; busy: boolean; onDecide: (a: Approval, ok: boolean, args?: Record<string, unknown>) => void }) {
+  const editable = MAIL_TOOLS.includes(a.tool);
+  const [editing, setEditing] = useState(false);
+  const [body, setBody] = useState(a.preview.split("\n\n").slice(1).join("\n\n"));
+  return (
+    <article className="card approval">
+      <span className="kind">{a.title}</span>
+      <h3>{a.target}</h3>
+      {editing ? (
+        <textarea className="preview edit" value={body} onChange={(e) => setBody(e.target.value)} rows={8} aria-label="Edit message" />
+      ) : (
+        <p className="preview">{a.preview}</p>
+      )}
+      {a.consequence && <p className="muted small">⚠ {a.consequence}</p>}
+      <p className="muted small">Why: {a.why}</p>
+      <div className="actions">
+        <button className="btn ghost" disabled={busy} onClick={() => onDecide(a, false)}>Skip</button>
+        {editable && <button className="btn ghost" onClick={() => setEditing(!editing)}>{editing ? "Preview" : "Edit"}</button>}
+        <button className="btn go" disabled={busy} onClick={() => onDecide(a, true, editing ? { body } : undefined)}>Approve</button>
+      </div>
+    </article>
+  );
+}
+
+function Tasks({ tasks, onBack, onAdd, onToggle }: { tasks: Task[]; onBack: () => void; onAdd: (t: string) => void; onToggle: (t: Task) => void }) {
+  const [v, setV] = useState("");
+  const sorted = [...tasks].sort((a, b) => Number(a.done) - Number(b.done) || (a.due ?? "~").localeCompare(b.due ?? "~"));
+  return (
+    <section>
+      <Back title="My tasks" onBack={onBack} />
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (v.trim()) {
+            onAdd(v.trim());
+            setV("");
+          }
+        }}
+      >
+        <input value={v} onChange={(e) => setV(e.target.value)} placeholder="Add a task" aria-label="New task" maxLength={200} />
+        <button className="icon-btn send" aria-label="Add task"><Icon d="M12 5v14M5 12h14" /></button>
+      </form>
+      {sorted.length === 0 && <div className="card empty">No tasks yet. yolo adds them when it plans your work.</div>}
+      <ul className="task-list">
+        {sorted.map((t) => (
+          <li key={t.id} className={`card task-row ${t.done ? "done" : ""}`}>
+            <button className="check" aria-label={t.done ? "Mark as not done" : "Mark as done"} onClick={() => onToggle(t)}>{t.done ? "✓" : ""}</button>
+            <div>
+              <p>{t.title}</p>
+              <span className="time">{t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -230,44 +408,53 @@ function Welcome({ onStart }: { onStart: () => void }) {
       <span className="logo light"><Mark />yolo</span>
       <div className="welcome-art"><Buddy /></div>
       <div className="welcome-panel">
-      <div className="welcome-copy">
-        <span className="tag">Your AI to-do doer</span>
-        <h1>Don&apos;t manage everything. Delegate it.</h1>
-        <p>Tell yolo what you need. It plans, drafts and follows through, and asks you first.</p>
-      </div>
-      <div className="welcome-foot">
-        <button className="link" onClick={onStart}>Skip</button>
-        <button className="start" onClick={onStart}>
-          Let&apos;s go <span className="arrow"><Icon d="M5 12h14M13 6l6 6-6 6" /></span>
-        </button>
-      </div>
+        <div className="welcome-copy">
+          <span className="tag">Your AI to-do doer</span>
+          <h1>Don&apos;t manage everything. Delegate it.</h1>
+          <p>Tell yolo what you need. It plans, drafts and follows through, and asks you first.</p>
+        </div>
+        <div className="welcome-foot">
+          <button className="link" onClick={onStart}>Skip</button>
+          <button className="start" onClick={onStart}>
+            Let&apos;s go <span className="arrow"><Icon d="M5 12h14M13 6l6 6-6 6" /></span>
+          </button>
+        </div>
       </div>
     </div>
   );
 }
 
-function Schedule({ onBack }: { onBack?: () => void }) {
+function Schedule({ agenda, onBack }: { agenda: CalEvent[]; onBack?: () => void }) {
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    const hours = agenda.filter((e) => sameDay(new Date(e.start), d)).reduce((h, e) => h + (Date.parse(e.end) - Date.parse(e.start)) / 36e5, 0);
+    return { d, hours };
+  });
+  const firstBusy = days.find((x) => x.hours > 0)?.d ?? new Date();
+  const list = agenda.filter((e) => sameDay(new Date(e.start), firstBusy));
   return (
     <section className="schedule">
       {onBack ? <Back title="Schedule" onBack={onBack} /> : <h2 className="section-title">Schedule</h2>}
       <div className="card week" role="img" aria-label="Hours booked each day this week">
-        {DAYS.map((x, i) => (
-          <div key={x.d} className={`wday ${i === TODAY ? "today" : ""}`}>
-            <span className="load"><i style={{ height: `${(LOAD[i] / 8) * 100}%` }} /></span>
-            <span className="dname">{x.d}</span>
-            <b>{x.n}</b>
+        {days.map((x, i) => (
+          <div key={i} className={`wday ${i === 0 ? "today" : ""}`}>
+            <span className="load"><i style={{ height: `${Math.min(x.hours / 8, 1) * 100}%` }} /></span>
+            <span className="dname">{x.d.toLocaleDateString("en-IN", { weekday: "short" })}</span>
+            <b>{x.d.getDate()}</b>
           </div>
         ))}
       </div>
-      <h3 className="section-title sm">Daily tasks</h3>
-      {DAILY.map((t) => (
-        <article key={t.from} className={`task ${t.tone}`}>
+      <h3 className="section-title sm">{sameDay(firstBusy, new Date()) ? "Today" : firstBusy.toLocaleDateString("en-IN", { weekday: "long" })}</h3>
+      {list.length === 0 && <div className="card empty">Nothing booked this week.</div>}
+      {list.map((t, i) => (
+        <article key={t.id} className={`task ${TONES[i % TONES.length]}`}>
           <div>
-            <span className="time">{t.from} – {t.to}</span>
+            <span className="time">{time(t.start)} – {time(t.end)}</span>
             <h4>{t.title}</h4>
           </div>
           <span className="faces">
-            {t.people.map((p, i) => <span key={i} className={`face f${i}`}>{p}</span>)}
+            {(t.attendees ?? []).slice(0, 3).map((p, j) => <span key={p} className={`face f${j}`}>{p[0].toUpperCase()}</span>)}
           </span>
         </article>
       ))}
@@ -295,9 +482,9 @@ function Back({ title, onBack }: { title: string; onBack: () => void }) {
   );
 }
 
-function NavBtn({ on, onClick, label, d, dot }: { on: boolean; onClick: () => void; label: string; d: string; dot?: boolean }) {
+function NavBtn({ on, onClick, label, d, dot, desktopOnly }: { on: boolean; onClick: () => void; label: string; d: string; dot?: boolean; desktopOnly?: boolean }) {
   return (
-    <button className={`nav ${on ? "on" : ""}`} onClick={onClick} aria-current={on ? "page" : undefined}>
+    <button className={`nav ${on ? "on" : ""} ${desktopOnly ? "desk" : ""}`} onClick={onClick} aria-current={on ? "page" : undefined}>
       <Icon d={d} />
       {label}
       {dot && <span className="dot-badge" />}

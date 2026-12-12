@@ -219,6 +219,57 @@ kbd { font: inherit; font-size: 11px; padding: 1px 7px; border-radius: 6px; back
   * { animation: none !important; transition: none !important; }
 }
 
+
+/* ---------- phase 1: agent screens ---------- */
+.nav.desk { display: none; }
+button:disabled { opacity: 0.5; cursor: default; }
+.btn.wide { width: 100%; margin-top: 12px; }
+.note { font-size: 13px; color: var(--accent-ink); background: var(--accent-soft); border-radius: 16px; padding: 10px 14px; margin: 0 0 12px; }
+.chat .prompts { margin-bottom: 10px; }
+.chat form { margin-bottom: 16px; }
+.thinking { color: var(--muted); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.5; } }
+.wf { margin-bottom: 18px; }
+.bubble { margin: 0 0 8px auto; max-width: 85%; width: fit-content; padding: 10px 14px; border-radius: 18px 18px 4px 18px; background: var(--accent); font-weight: 600; font-size: 14px; }
+.wf-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.wf-head h3 { font-size: 17px; }
+.state { flex: none; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #f1edf8; text-transform: uppercase; letter-spacing: 0.04em; }
+.state.blocked { background: var(--pink); }
+.state.completed { background: var(--mint); }
+.state.failed { background: #ffd0d0; }
+.state.running { background: var(--blue); }
+.steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.steps li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+.step-ic { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; background: #f1edf8; }
+.steps li.done .step-ic { background: var(--mint); }
+.steps li.waiting_approval .step-ic { background: var(--pink); }
+.steps li.failed .step-ic { background: #ffd0d0; }
+.steps li.skipped { color: var(--muted); text-decoration: line-through; }
+.err { color: #c0392b; font-style: normal; }
+.question { margin-top: 12px; padding: 12px; border-radius: 18px; background: var(--yellow); }
+.question p { margin: 0 0 8px; font-weight: 600; }
+.question .composer { background: #fff; }
+textarea.preview.edit { width: 100%; border: 2px solid var(--accent); font: inherit; resize: vertical; outline: none; }
+
+.log { list-style: none; padding: 8px 18px; }
+.ev { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid #f1edf8; }
+.ev:last-child { border-bottom: none; }
+.ev p { margin: 0 0 2px; font-size: 14px; }
+.ev-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; background: var(--accent); }
+.ev.tool .ev-dot { background: var(--blue-deep); }
+.ev.approval .ev-dot { background: #ee9cb8; }
+.ev.system .ev-dot { background: #8fd3b5; }
+.ev.bad .ev-dot, .ev.error .ev-dot { background: #e06666; }
+
+.task-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.task-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; margin-bottom: 10px; }
+.task-row p { margin: 0 0 2px; font-weight: 600; }
+.task-row.done p { text-decoration: line-through; color: var(--muted); }
+.check { flex: none; width: 30px; height: 30px; border-radius: 10px; border: 2px solid var(--accent); font-weight: 800; color: var(--accent-ink); }
+.task-row.done .check { background: var(--accent); }
+.card-title { font-size: 16px; margin-bottom: 8px; }
+.prefs { margin: 0; padding-left: 18px; color: var(--ink); line-height: 1.8; }
+
 /* ---------- laptop / desktop ---------- */
 @media (hover: hover) {
   .tile, .btn, .chip, .nav, .pill-btn { transition: transform 0.15s ease, background 0.15s ease; }
@@ -269,6 +320,8 @@ kbd { font: inherit; font-size: 11px; padding: 1px 7px; border-radius: 6px; back
   .dot-badge { position: static; margin-left: auto; }
   .ask-fab { order: -1; width: 100%; height: 54px; margin: 0 0 14px; border-radius: 18px; display: flex; justify-content: center; gap: 8px; font-weight: 700; }
   .side-logo { order: -2; }
+  .nav.desk { display: flex; }
+  .screen.ask .chat, .screen.tasks section, .screen.activity section { max-width: 760px; }
   .ask-fab svg { width: 20px; height: 20px; }
   .fab-text { display: inline-flex; align-items: center; gap: 8px; }
 

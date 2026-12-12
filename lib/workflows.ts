@@ -1,0 +1,78 @@
+// Workflow registry. Each signature workflow from the blueprint is one entry: a hint for the AI planner
+// and an offline planner used when no Claude key is set. Adding a workflow = adding an entry here.
+import type { CalEvent, Email } from "./types";
+import type { ToolName } from "./tools";
+
+export type PlanStep = { tool: ToolName; description: string; args: Record<string, unknown> };
+export type Plan = { title: string; summary: string; kind: string; question?: string; steps: PlanStep[] };
+export type PlanContext = { request: string; emails: Email[]; events: CalEvent[]; prefs: string[]; now: string };
+
+type Template = { kind: string; name: string; match: RegExp; hint: string; offline: (c: PlanContext) => Plan };
+
+const nameOf = (from: string) => from.replace(/<.*>/, "").trim().split(" ").slice(-1)[0] || "there";
+const addrOf = (from: string) => from.match(/<(.+)>/)?.[1] ?? from;
+const plusMin = (iso: string, m: number) => new Date(Date.parse(iso) + m * 6e4).toISOString();
+
+export const WORKFLOWS: Template[] = [
+  {
+    kind: "inbox_calendar",
+    name: "Email + calendar",
+    match: /(email|inbox|mail|repl|tomorrow|prepare|prep|calendar|clash|schedule)/i,
+    hint: "Reply to important emails (draft first, then a send step), fix calendar clashes by moving the later event, and add tasks for promised work.",
+    offline(c) {
+      const steps: PlanStep[] = [];
+      for (const m of c.emails.filter((e) => e.important).slice(0, 2)) {
+        const body = `Hi ${nameOf(m.from)},\n\nThank you for your email. ${/availability|chat/i.test(m.snippet) ? "I'm free tomorrow between 11 AM and 1 PM, or Thursday after 3 PM. Whichever suits you." : "That works for me, I'll take care of it and confirm once done."}\n\nBest,\nAnsy`;
+        const mailArgs = { to: addrOf(m.from), subject: m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, body, threadId: m.threadId };
+        steps.push({ tool: "gmail.draft", description: `Draft a reply to ${nameOf(m.from)}`, args: mailArgs });
+        steps.push({ tool: "gmail.send", description: `Send the reply to ${nameOf(m.from)}`, args: mailArgs });
+        if (/by (friday|monday|tomorrow)/i.test(m.snippet)) steps.push({ tool: "tasks.create", description: "Track the promised work", args: { title: `Follow through: ${m.subject.replace(/^Re:\s*/, "")}` } });
+      }
+      const ev = [...c.events].sort((a, b) => a.start.localeCompare(b.start));
+      for (let i = 1; i < ev.length; i++) {
+        if (ev[i].start < ev[i - 1].end) {
+          const dur = (Date.parse(ev[i].end) - Date.parse(ev[i].start)) / 6e4;
+          const start = ev[i - 1].end;
+          steps.push({ tool: "calendar.move", description: `Move "${ev[i].title}" so it no longer clashes with "${ev[i - 1].title}"`, args: { eventId: ev[i].id, title: ev[i].title, start, end: plusMin(start, dur) } });
+          break;
+        }
+      }
+      return { title: "Inbox and calendar tidy-up", summary: `I read ${c.emails.length} emails and ${c.events.length} events. ${steps.length ? "Here's what I'll do." : "Nothing needs action right now."}`, kind: "inbox_calendar", steps };
+    },
+  },
+  {
+    kind: "weekly_plan",
+    name: "Weekly plan",
+    match: /(week|plan|focus|deadline|overdue)/i,
+    hint: "Review events and open tasks, find deadlines and clashes, and propose a realistic week with a few focus blocks (calendar.create, approval needed) and tasks.",
+    offline(c) {
+      const day = (o: number, h: number) => {
+        const d = new Date();
+        d.setDate(d.getDate() + o);
+        d.setHours(h, 0, 0, 0);
+        return d.toISOString();
+      };
+      return {
+        title: "Plan my week",
+        summary: `You have ${c.events.length} events coming up. I'll protect two focus blocks and list what's due.`,
+        kind: "weekly_plan",
+        steps: [
+          { tool: "calendar.create", description: "Focus block for deep work", args: { title: "Focus: assignments", start: day(1, 11), end: day(1, 13) } },
+          { tool: "calendar.create", description: "Focus block for applications", args: { title: "Focus: applications", start: day(3, 16), end: day(3, 18) } },
+          { tool: "tasks.create", description: "Weekly review", args: { title: "Sunday: review the week with yolo", due: day(6, 18) } },
+        ],
+      };
+    },
+  },
+];
+
+export function offlinePlan(c: PlanContext): Plan {
+  const t = WORKFLOWS.find((w) => w.match.test(c.request));
+  if (t) return t.offline(c);
+  return {
+    title: c.request.slice(0, 60),
+    summary: "I saved this as a task. Connect Claude (ANTHROPIC_API_KEY) for full planning of any request.",
+    kind: "other",
+    steps: [{ tool: "tasks.create", description: "Save as a task", args: { title: c.request.slice(0, 120) } }],
+  };
+}
