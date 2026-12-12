@@ -28,6 +28,9 @@ ${describeTools()}
 Known workflows:
 ${WORKFLOWS.map((w) => `- ${w.kind} (${w.name}): ${w.hint}`).join("\n")}`;
 
+const TZ = process.env.YOLO_TZ ?? "Asia/Kolkata";
+const localTime = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: TZ, dateStyle: "full", timeStyle: "short" }) + ` (${TZ})`;
+
 export async function makePlan(c: PlanContext): Promise<{ plan: Plan; dropped: string[]; source: "ai" | "offline" }> {
   if (!hasAI()) return { plan: offlinePlan(c), dropped: [], source: "offline" };
 
@@ -36,7 +39,7 @@ export async function makePlan(c: PlanContext): Promise<{ plan: Plan; dropped: s
     out = await askAI(
       PlanSchema,
       SYSTEM,
-      `Now: ${c.now}\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
+      `Now: ${c.now} (UTC). The user's local time is ${localTime(c.now)}; write every time with the ${TZ} offset and never schedule anything in the past.\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
       16000,
     );
   } catch (e) {
@@ -56,7 +59,9 @@ export async function makePlan(c: PlanContext): Promise<{ plan: Plan; dropped: s
       continue;
     }
     const parsed = isTool(s.tool) ? TOOLS[s.tool].args.safeParse(args) : null;
+    const start = (parsed?.data as { start?: string } | undefined)?.start;
     if (!parsed?.success) dropped.push(`${s.tool}: ${parsed?.error.issues[0]?.message ?? "unknown tool"}`);
+    else if (s.tool.startsWith("calendar.") && start && Date.parse(start) < Date.parse(c.now)) dropped.push(`${s.tool}: "${s.description}" was in the past`);
     else steps.push({ tool: s.tool as PlanStep["tool"], description: s.description, args: parsed.data as Record<string, unknown> });
   }
   return { plan: { title: out.title, summary: out.summary, kind: out.kind, question: out.question ?? undefined, steps }, dropped, source: "ai" };

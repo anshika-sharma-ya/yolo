@@ -221,3 +221,26 @@ test("Groq: strict schema, request shape, and falling through a failing Gemini",
     delete process.env.GROQ_API_KEY;
   }
 });
+
+test("planner drops calendar steps the AI put in the past, and tells it the local time", async () => {
+  process.env.GROQ_API_KEY = "q";
+  const real = globalThis.fetch;
+  let prompt = "";
+  const past = new Date(Date.now() - 3 * 3600e3).toISOString(), future = new Date(Date.now() + 26 * 3600e3).toISOString();
+  globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    prompt = JSON.parse(init.body as string).messages[1].content;
+    const step = (start: string, d: string) => ({ tool: "calendar.create", description: d, args_json: JSON.stringify({ title: d, start, end: new Date(Date.parse(start) + 3600e3).toISOString() }) });
+    const content = JSON.stringify({ title: "Plan", summary: "s", kind: "weekly_plan", question: null, steps: [step(past, "Study (past)"), step(future, "Study (tomorrow)")] });
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+  }) as typeof fetch;
+  try {
+    const doc = newUserDoc(crypto.randomUUID());
+    const wf = await startWorkflow(ctxFor(doc), "Plan my week around my exam");
+    assert.deepEqual(wf.steps.map((s) => s.description), ["Study (tomorrow)"]);
+    assert.ok(doc.activity.some((e) => /was in the past/.test(e.message)));
+    assert.match(prompt, /local time is .*\(Asia\/Kolkata\)/);
+  } finally {
+    globalThis.fetch = real;
+    delete process.env.GROQ_API_KEY;
+  }
+});
