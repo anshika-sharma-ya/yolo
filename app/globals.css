@@ -260,7 +260,7 @@ textarea.preview.edit { width: 100%; border: 2px solid var(--accent); font: inhe
 .ev.approval .ev-dot { background: #ee9cb8; }
 .ev.system .ev-dot, .ev.verify .ev-dot { background: #8fd3b5; }
 .ev.followup .ev-dot { background: #f5c46b; }
-a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; color: var(--ink); }
 .ev.bad .ev-dot, .ev.error .ev-dot { background: #e06666; }
 
 .task-list { list-style: none; margin: 14px 0 0; padding: 0; }
@@ -333,3 +333,29 @@ a.btn { display: flex; align-items: center; justify-content: center; text-decora
   .ask-sheet h2 { font-size: 32px; }
   .toast { bottom: 28px; left: calc(50% + var(--side) / 2); max-width: 420px; }
 }
+
+/* phase 4–5 */
+.tile.pink { background: var(--pink); }
+.btn.danger { background: #ffd0d0; color: #7a1f1f; }
+.brief { display: grid; gap: 8px; }
+.brief .today-head { display: flex; justify-content: space-between; align-items: center; }
+.brief-head { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.4; }
+.brief-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 14px; }
+.brief .waiting { justify-self: start; }
+.link.small { font-size: 13px; }
+.compose { display: grid; gap: 12px; margin-bottom: 12px; }
+.field { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
+.field input, .field textarea { font: inherit; font-weight: 400; font-size: 16px; border: 1px solid #e4def2; border-radius: 14px; padding: 10px 12px; background: #fff; min-height: 44px; }
+.check-row { display: flex; gap: 8px; align-items: center; font-size: 14px; min-height: 44px; }
+.check-row input { width: 20px; height: 20px; }
+.app-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.app-row p { margin: 0; }
+.state.app-status { text-transform: capitalize; }
+.state.app-status.lilac { background: var(--lilac); } .state.app-status.yellow { background: var(--yellow); } .state.app-status.blue { background: var(--blue); }
+.state.app-status.mint { background: var(--mint); } .state.app-status.pink { background: var(--pink); }
+.stars { display: flex; gap: 4px; margin: 4px 0 10px; }
+.stars button { font-size: 28px; min-width: 44px; min-height: 44px; color: #d9d2ea; }
+.stars button.on { color: #f5b301; }
+.nudge { margin-left: auto; flex: none; }
+.err { color: #b3261e; font-size: 14px; }
+.btn.scan { margin-bottom: 12px; }

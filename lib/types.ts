@@ -70,6 +70,9 @@ export type Task = {
 export type Email = { id: string; threadId: string; from: string; subject: string; snippet: string; date: string; important: boolean };
 export type CalEvent = { id: string; title: string; start: string; end: string; attendees?: string[] };
 
+export type AppStatus = "applied" | "assessment" | "interview" | "offer" | "rejected";
+export type Application = { id: string; threadId: string; company: string; role: string; status: AppStatus; nextStep?: string; lastEmailAt: string; updatedAt: string };
+
 export type Feedback = { id: string; at: string; rating: number; text: string };
 
 export type User = { id: string; createdAt: string; inviteCode?: string; name?: string; prefs: string[] };
@@ -86,4 +89,6 @@ export type UserDoc = {
   mock: { inbox: Email[]; events: CalEvent[]; drafts: { id: string; to: string; subject: string; body: string }[]; sent: { id: string; to: string; subject: string; body: string; at: string }[] };
   google?: { enc: string; email?: string }; // encrypted OAuth tokens
   sweptAt?: string; // last follow-up check
+  applications?: Application[]; // optional: documents from before phase 5 don't have it
+  brief?: { date: string; data: unknown }; // today's daily brief, cached so Claude runs once a day
 };

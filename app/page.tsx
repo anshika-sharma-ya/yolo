@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { ActivityEvent, Approval, CalEvent, Task, Workflow } from "@/lib/types";
+import type { Brief } from "@/lib/features";
+import type { ActivityEvent, Application, Approval, CalEvent, Task, Workflow } from "@/lib/types";
 
-type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" | "me";
+type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" | "me" | "compose" | "apps";
+type ComposeSeed = { to?: string; prompt?: string; followUp?: boolean };
 type State = {
   user: { name: string; prefs: string[] };
   claude: boolean;
@@ -13,10 +15,11 @@ type State = {
   approvals: Approval[];
   activity: ActivityEvent[];
   tasks: Task[];
+  applications: Application[];
   agenda: CalEvent[];
 };
 
-const PROMPTS = ["Prep me for tomorrow and handle important emails", "Fix my calendar clashes", "Plan my week"];
+const PROMPTS = ["Prep me for tomorrow and handle important emails", "Fix my calendar clashes", "Plan my week", "Update my application tracker", "Follow up on my last meeting"];
 const TONES = ["blue", "pink", "yellow", "lilac", "mint"];
 const MAIL_TOOLS = ["gmail.send", "gmail.draft"];
 const GOOGLE_RESULT: Record<string, string> = {
@@ -38,7 +41,7 @@ const greeting = () => {
 async function api<T>(url: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> {
   const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const j = await res.json();
-  if (!res.ok) throw new Error(j.error ?? "Something went wrong");
+  if (!res.ok) throw Object.assign(new Error(j.error ?? "Something went wrong"), { invite: !!j.invite });
   return j;
 }
 
@@ -49,12 +52,25 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [askOpen, setAskOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [needInvite, setNeedInvite] = useState(false);
+  const [brief, setBrief] = useState<Brief | null>(null);
+  const [seed, setSeed] = useState<ComposeSeed>({});
 
   const flash = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3000);
   };
-  const refresh = useCallback(() => api<State>("/api/state").then(setState).catch((e) => flash(e.message)), []);
+  const refresh = useCallback(
+    () =>
+      api<State>("/api/state")
+        .then((st) => {
+          setState(st);
+          setNeedInvite(false);
+        })
+        .catch((e) => (e.invite ? setNeedInvite(true) : flash(e.message))),
+    [],
+  );
+  const loadBrief = useCallback((again = false) => api<Brief>(`/api/brief${again ? "?refresh=1" : ""}`).then(setBrief).catch(() => {}), []);
 
   useEffect(() => setOnboarded(localStorage.getItem("yolo:onboarded") === "1"), []);
   // back from Google sign-in: show the result once and clean the URL
@@ -67,10 +83,10 @@ export default function Home() {
   }, []);
   useEffect(() => {
     if (!onboarded) return;
-    refresh();
+    refresh().then(() => loadBrief()); // brief after state: the first state call is what creates the account
     const t = setInterval(() => document.visibilityState === "visible" && refresh(), 20000);
     return () => clearInterval(t);
-  }, [onboarded, refresh]);
+  }, [onboarded, refresh, loadBrief]);
 
   // keyboard: "/" or Ctrl/⌘+K opens Ask, Esc closes it
   useEffect(() => {
@@ -106,9 +122,14 @@ export default function Home() {
     });
   const decide = (a: Approval, approve: boolean, args?: Record<string, unknown>) =>
     act(() => api(`/api/approvals/${a.id}`, { approve, args }), approve ? `Approved: ${a.title.toLowerCase()}` : `Skipped: ${a.title.toLowerCase()}`);
+  const compose = (sd: ComposeSeed = {}) => {
+    setSeed(sd);
+    setScreen("compose");
+  };
   const control = (wf: Workflow, action: "retry" | "cancel") => act(() => api(`/api/workflows/${wf.id}`, { action }), action === "retry" ? "Trying again" : "Cancelled");
 
   if (onboarded === null) return <div className="splash" />;
+  if (needInvite) return <InviteGate onJoined={() => refresh().then(() => loadBrief())} />;
   if (!onboarded)
     return (
       <Welcome
@@ -142,6 +163,7 @@ export default function Home() {
           <div className="home-grid">
             <div className="home-main">
               <p className="hello">{greeting()}{s.user.name !== "there" ? `, ${s.user.name}` : ""} 👋</p>
+              {brief && <BriefCard brief={brief} waiting={pending.length} onRefresh={() => loadBrief(true)} onApprovals={() => setScreen("approvals")} />}
               <section className="card today-card">
                 <div className="today-head">
                   <div>
@@ -182,6 +204,8 @@ export default function Home() {
                 <Tile tone="yellow" title="Workflows" sub={`${running.length} in motion`} onClick={() => setScreen("ask")} art={<Icon d="M13 2L3 14h9l-1 8 10-12h-9z" big />} />
                 <Tile tone="mint" title="Tasks" sub={`${openTasks.length} open`} onClick={() => setScreen("tasks")} art={<Icon d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" big />} />
                 <Tile tone="lilac" title="Activity" sub="What yolo did" onClick={() => setScreen("activity")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" big />} />
+                <Tile tone="pink" title="Write an email" sub="AI drafts, you send" onClick={() => compose()} art={<Icon d="M4 6h16v12H4zM4 7l8 6 8-6" big />} />
+                <Tile tone="blue" title="Applications" sub={`${s.applications.filter((a) => a.status !== "rejected").length} active`} onClick={() => setScreen("apps")} art={<Icon d="M4 7h16v12H4zM9 7V5h6v2" big />} />
               </div>
             </div>
             <aside className="home-side"><Schedule agenda={s.agenda} /></aside>
@@ -201,6 +225,10 @@ export default function Home() {
           </section>
         )}
 
+        {s && screen === "compose" && <Compose key={JSON.stringify(seed)} seed={seed} busy={busy} onBack={() => setScreen("home")} act={act} onSent={() => setScreen("activity")} />}
+
+        {s && screen === "apps" && <Apps apps={s.applications} busy={busy} onBack={() => setScreen("home")} onScan={() => act(() => api("/api/ask", { request: "Update my application tracker" }), "Tracker updated")} />}
+
         {s && screen === "approvals" && (
           <section>
             <Back title="Your OK" onBack={() => setScreen("home")} />
@@ -216,6 +244,7 @@ export default function Home() {
             onBack={() => setScreen("home")}
             onAdd={(title) => act(() => api("/api/tasks", { title }), "Task added")}
             onToggle={(t) => act(() => api("/api/tasks", { id: t.id, done: !t.done }, "PATCH"))}
+            onNudge={(t) => compose({ to: t.check!.to, prompt: `Politely follow up on my earlier email (${t.title.replace(/^Reply from [^:]+:\s*/, "")}) and ask if they had a chance to look at it.`, followUp: true })}
           />
         )}
 
@@ -265,6 +294,27 @@ export default function Home() {
             <div className="card">
               <h3 className="card-title">What yolo remembers</h3>
               <ul className="prefs">{s.user.prefs.map((p) => <li key={p}>{p}</li>)}</ul>
+            </div>
+            <FeedbackCard busy={busy} onSend={(rating, text) => act(() => api("/api/feedback", { rating, text }), "Thanks! Feedback sent 💜")} />
+            <div className="card">
+              <h3 className="card-title">Your data</h3>
+              <p className="muted small">Download everything yolo keeps about you, or erase it for good.</p>
+              <a className="btn ghost wide" href="/api/me" download>Download my data</a>
+              <button
+                className="btn danger wide"
+                disabled={busy}
+                onClick={() => {
+                  if (!confirm("Delete your yolo account? This erases your workflows, tasks and history, and disconnects Google. It can't be undone.")) return;
+                  act(async () => {
+                    await api("/api/me", {}, "DELETE");
+                    localStorage.removeItem("yolo:onboarded");
+                    setState(null);
+                    setOnboarded(false);
+                  }, "Your account was deleted");
+                }}
+              >
+                Delete my account
+              </button>
             </div>
             <button
               className="btn ghost wide"
@@ -408,7 +458,7 @@ function ApprovalCard({ a, busy, onDecide }: { a: Approval; busy: boolean; onDec
   );
 }
 
-function Tasks({ tasks, onBack, onAdd, onToggle }: { tasks: Task[]; onBack: () => void; onAdd: (t: string) => void; onToggle: (t: Task) => void }) {
+function Tasks({ tasks, onBack, onAdd, onToggle, onNudge }: { tasks: Task[]; onBack: () => void; onAdd: (t: string) => void; onToggle: (t: Task) => void; onNudge: (t: Task) => void }) {
   const [v, setV] = useState("");
   const sorted = [...tasks].sort((a, b) => Number(a.done) - Number(b.done) || (a.due ?? "~").localeCompare(b.due ?? "~"));
   return (
@@ -436,6 +486,7 @@ function Tasks({ tasks, onBack, onAdd, onToggle }: { tasks: Task[]; onBack: () =
               <p>{t.title}</p>
               <span className="time">{t.source === "followup" ? (t.notified ? "no reply yet" : "watching for a reply") : t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
             </div>
+            {t.check && !t.done && t.notified && <button className="chip nudge" onClick={() => onNudge(t)}>Send a nudge</button>}
           </li>
         ))}
       </ul>
@@ -500,6 +551,149 @@ function Schedule({ agenda, onBack }: { agenda: CalEvent[]; onBack?: () => void 
         </article>
       ))}
     </section>
+  );
+}
+
+function BriefCard({ brief, waiting, onRefresh, onApprovals }: { brief: Brief; waiting: number; onRefresh: () => void; onApprovals: () => void }) {
+  return (
+    <section className="card brief">
+      <div className="today-head">
+        <span className="eyebrow">Your brief</span>
+        <button className="link small" onClick={onRefresh}>Refresh</button>
+      </div>
+      <p className="brief-head">{brief.headline}</p>
+      <ul className="brief-list">
+        {brief.meetings.slice(0, 3).map((m) => <li key={m.id}>📅 {time(m.start)} {m.title}</li>)}
+        {brief.emails.slice(0, 3).map((m) => <li key={m.id}>✉️ {m.from.replace(/<.*>/, "").trim()}: {m.subject}</li>)}
+        {brief.due.map((t) => <li key={t.id}>✅ Due: {t.title}</li>)}
+        {brief.followUps > 0 && <li>⏳ {brief.followUps} email{brief.followUps > 1 ? "s" : ""} still waiting for a reply</li>}
+      </ul>
+      {waiting > 0 && <button className="waiting" onClick={onApprovals}><b>{waiting}</b> need your OK</button>}
+    </section>
+  );
+}
+
+function Compose({ seed, busy, onBack, onSent, act }: { seed: ComposeSeed; busy: boolean; onBack: () => void; onSent: () => void; act: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
+  const [to, setTo] = useState(seed.to ?? "");
+  const [prompt, setPrompt] = useState(seed.prompt ?? "");
+  const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
+  const [followUp, setFollowUp] = useState(seed.followUp ?? false);
+  const validTo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim());
+  return (
+    <section>
+      <Back title="Write an email" onBack={onBack} />
+      <p className="muted">Say what you want. yolo writes it, you check it, then one tap sends it.</p>
+      <div className="card compose">
+        <label className="field">To<input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com" autoComplete="email" /></label>
+        <label className="field">What should it say?<textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={2000} placeholder="Ask Prof. Mehta for 2 more days on the report because I was unwell" /></label>
+        <button className="btn go wide" disabled={busy || !validTo || prompt.trim().length < 2} onClick={() => act(async () => setDraft(await api("/api/compose", { to: to.trim(), prompt })))}>
+          {draft ? "✦ Rewrite" : "✦ Write it for me"}
+        </button>
+      </div>
+      {draft && (
+        <div className="card compose">
+          <label className="field">Subject<input value={draft.subject} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} /></label>
+          <label className="field">Message<textarea className="preview edit" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} rows={10} /></label>
+          <label className="check-row"><input type="checkbox" checked={followUp} onChange={(e) => setFollowUp(e.target.checked)} /> Remind me if they don&apos;t reply in 3 days</label>
+          <p className="muted small">⚠ This sends from your account to {to.trim()} and can&apos;t be unsent.</p>
+          <button
+            className="btn go wide"
+            disabled={busy || !draft.body.trim()}
+            onClick={() =>
+              act(async () => {
+                const wf = await api<Workflow>("/api/compose/send", { to: to.trim(), ...draft, followUpDays: followUp ? 3 : undefined });
+                if (wf.status !== "completed") throw new Error(wf.steps[0]?.error ?? "Couldn't send. Check Activity.");
+                onSent();
+              }, "Sent ✓")
+            }
+          >
+            Send
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const APP_TONE: Record<string, string> = { applied: "lilac", assessment: "yellow", interview: "blue", offer: "mint", rejected: "pink" };
+
+function Apps({ apps, busy, onBack, onScan }: { apps: Application[]; busy: boolean; onBack: () => void; onScan: () => void }) {
+  const sorted = [...apps].sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected") || b.lastEmailAt.localeCompare(a.lastEmailAt));
+  return (
+    <section>
+      <Back title="Applications" onBack={onBack} />
+      <p className="muted">Internships and jobs yolo found in your email.</p>
+      <button className="btn go wide scan" disabled={busy} onClick={onScan}>{busy ? "Checking your email…" : "✦ Check my email for updates"}</button>
+      {sorted.length === 0 && <div className="card empty">No applications yet. Tap above and yolo will look through your email.</div>}
+      <ul className="task-list">
+        {sorted.map((a) => (
+          <li key={a.id} className="card app-row">
+            <div>
+              <p><b>{a.company}</b></p>
+              <span className="time">{a.role} · last email {new Date(a.lastEmailAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
+              {a.nextStep && <p className="small">Next: {a.nextStep}</p>}
+            </div>
+            <span className={`state app-status ${APP_TONE[a.status]}`}>{a.status}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function FeedbackCard({ busy, onSend }: { busy: boolean; onSend: (rating: number, text: string) => void }) {
+  const [rating, setRating] = useState(0);
+  const [text, setText] = useState("");
+  return (
+    <div className="card">
+      <h3 className="card-title">How is yolo working for you?</h3>
+      <div className="stars" role="radiogroup" aria-label="Rating">
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} role="radio" aria-checked={rating === n} aria-label={`${n} star${n > 1 ? "s" : ""}`} className={n <= rating ? "on" : ""} onClick={() => setRating(n)}>★</button>
+        ))}
+      </div>
+      <textarea className="preview edit" value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={2000} placeholder="What should yolo do better?" aria-label="Feedback" />
+      <button
+        className="btn go wide"
+        disabled={busy || !rating}
+        onClick={() => {
+          onSend(rating, text);
+          setRating(0);
+          setText("");
+        }}
+      >
+        Send feedback
+      </button>
+    </div>
+  );
+}
+
+function InviteGate({ onJoined }: { onJoined: () => void }) {
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <div className="welcome">
+      <span className="logo light"><Mark />yolo</span>
+      <div className="welcome-art"><Buddy /></div>
+      <div className="welcome-panel">
+        <form
+          className="welcome-copy"
+          onSubmit={(e) => {
+            e.preventDefault();
+            api("/api/join", { code }).then(onJoined).catch((x) => setErr(x.message));
+          }}
+        >
+          <span className="tag">Private beta</span>
+          <h1>You&apos;re early 👀</h1>
+          <p>yolo is invite-only for now. Enter your invite code to get started.</p>
+          <div className="composer">
+            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Invite code" aria-label="Invite code" autoCapitalize="off" />
+            <button className="icon-btn send" aria-label="Join" disabled={!code.trim()}><Icon d="M5 12h14M13 6l6 6-6 6" /></button>
+          </div>
+          {err && <p className="err" role="alert">{err}</p>}
+        </form>
+      </div>
+    </div>
   );
 }
 

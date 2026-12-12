@@ -15,6 +15,40 @@ const plusMin = (iso: string, m: number) => new Date(Date.parse(iso) + m * 6e4).
 
 export const WORKFLOWS: Template[] = [
   {
+    kind: "applications",
+    name: "Application tracker",
+    match: /(application|applied|internship|job|tracker|placement)/i,
+    hint: "Run applications.scan to update the tracker from email. Add a task for each assessment or interview step the user must do.",
+    offline: () => ({
+      title: "Update my application tracker",
+      summary: "I'll look through your email for internship and job applications and update the tracker.",
+      kind: "applications",
+      steps: [{ tool: "applications.scan", description: "Find applications in your email and update the tracker", args: {} }],
+    }),
+  },
+  {
+    kind: "meeting_followup",
+    name: "Meeting follow-up",
+    match: /(meeting|recap|after (the|my) call|follow.?up)/i,
+    hint: "Find the most recent finished meeting with attendees (calendar includes yesterday). Draft a short recap + next steps to the attendees (gmail.draft, then gmail.send), and add tasks for the user's own action items.",
+    offline(c) {
+      const now = Date.parse(c.now);
+      const m = c.events.filter((e) => e.attendees?.length && Date.parse(e.end) <= now && now - Date.parse(e.end) < 2 * 864e5).sort((a, b) => b.end.localeCompare(a.end))[0];
+      if (!m) return { title: "Meeting follow-up", summary: "I didn't find a meeting with other people in the last two days.", kind: "meeting_followup", steps: [] };
+      const args = { to: m.attendees!.join(", "), subject: `Recap: ${m.title}`, body: `Hi all,\n\nThanks for the time today. Quick recap of "${m.title}":\n\n- What we discussed:\n- Next steps:\n\nLet me know if I missed anything.\n\nBest,\nAnsy` };
+      return {
+        title: `Follow up on "${m.title}"`,
+        summary: `I'll send a recap to ${m.attendees!.length} attendee${m.attendees!.length > 1 ? "s" : ""} and add a task for your action items.`,
+        kind: "meeting_followup",
+        steps: [
+          { tool: "gmail.draft", description: `Draft a recap of "${m.title}"`, args },
+          { tool: "gmail.send", description: `Send the recap to ${m.attendees!.join(", ")}`, args },
+          { tool: "tasks.create", description: "Track your action items", args: { title: `Action items from ${m.title}`, due: plusMin(m.end, 24 * 60) } },
+        ],
+      };
+    },
+  },
+  {
     kind: "inbox_calendar",
     name: "Email + calendar",
     match: /(email|inbox|mail|repl|tomorrow|prepare|prep|calendar|clash|schedule)/i,

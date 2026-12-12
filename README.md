@@ -19,6 +19,14 @@ Works with no setup in **practice mode**: a practice inbox and calendar, and bui
 3. While the OAuth consent screen is in Testing, add yourself (and beta users) as test users.
 4. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `YOLO_SECRET` (`openssl rand -base64 32`) in `.env.local`, then open **Me → Connect Google**.
 
+### Private beta
+
+- **Storage:** set `DATABASE_URL` to a Neon connection string. The `yolo_users` table is created automatically.
+- **Invites:** set `YOLO_INVITE_CODES=code1,code2`. New visitors see an invite screen; existing users are unaffected.
+- **Feedback:** testers rate yolo under **Me**. Read it all with `curl -H "x-admin-key: $YOLO_ADMIN_KEY" <url>/api/admin/feedback`.
+- **Background follow-ups:** on Vercel, set `CRON_SECRET`; `vercel.json` runs the check daily at 09:00 IST (Hobby plans allow one cron run a day).
+- **Their data:** testers can download or delete everything from **Me → Your data**. Delete also revokes Google access.
+
 ## How it works
 
 | Piece | File |
@@ -27,7 +35,9 @@ Works with no setup in **practice mode**: a practice inbox and calendar, and bui
 | Request → structured plan (Claude, or offline templates) | `lib/planner.ts`, `lib/workflows.ts` |
 | Workflow state machine + approvals + activity log | `lib/engine.ts` |
 | Google OAuth, encrypted tokens, Gmail + Calendar REST calls | `lib/google.ts` |
-| Per-user storage (JSON files in `.data/`) | `lib/store.ts` |
+| Application tracker, AI email writer, daily brief | `lib/features.ts` |
+| Claude calls (planner, writer, brief, tracker) | `lib/ai.ts` |
+| Per-user storage (Neon Postgres, or JSON files in `.data/`) | `lib/store.ts` |
 | API routes | `app/api/*` |
 | App UI (phone first, sidebar on laptop) | `app/page.tsx`, `app/globals.css` |
 
@@ -40,5 +50,5 @@ Reliability: every send and calendar change is checked with the provider afterwa
 - [x] Phase 1: agent foundation (chat, structured plans, workflow state, logs, mock tools)
 - [x] Phase 2: Gmail + Google Calendar
 - [x] Phase 3: reliable execution (verification, retries, follow-ups)
-- [ ] Phase 4: private beta
-- [ ] Phase 5: expansion
+- [x] Phase 4: private beta (invite codes, feedback, export/delete, Neon Postgres, background follow-up checks)
+- [x] Phase 5: expansion (application tracker, meeting follow-ups, daily brief, AI email writer, nudges)

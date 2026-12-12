@@ -1,7 +1,6 @@
 // Turns a request into a structured plan. Uses Claude when credentials are set, otherwise the offline planners.
-import Anthropic from "@anthropic-ai/sdk";
-import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
+import { askClaude, hasClaude } from "./ai";
 import { describeTools, isTool, TOOL_NAMES, TOOLS } from "./tools";
 import { offlinePlan, WORKFLOWS, type Plan, type PlanContext, type PlanStep } from "./workflows";
 
@@ -27,30 +26,17 @@ ${describeTools()}
 Known workflows:
 ${WORKFLOWS.map((w) => `- ${w.kind} (${w.name}): ${w.hint}`).join("\n")}`;
 
-const hasClaude = () => !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
-
 export async function makePlan(c: PlanContext): Promise<{ plan: Plan; dropped: string[]; source: "claude" | "offline" }> {
   if (!hasClaude()) return { plan: offlinePlan(c), dropped: [], source: "offline" };
 
-  const client = new Anthropic();
-  const res = await client.beta.messages.parse({
-    model: process.env.YOLO_MODEL ?? "claude-opus-5-5",
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    system: SYSTEM,
-    messages: [
-      {
-        role: "user",
-        content: `Now: ${c.now}\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
-      },
-    ],
-    output_config: { format: betaZodOutputFormat(PlanSchema) },
-  });
-  if (res.stop_reason === "refusal" || !res.parsed_output) throw new Error("The planner couldn't make a plan for this request.");
+  const out = await askClaude(
+    PlanSchema,
+    SYSTEM,
+    `Now: ${c.now}\nSaved preferences: ${JSON.stringify(c.prefs)}\n<emails>${JSON.stringify(c.emails)}</emails>\n<calendar>${JSON.stringify(c.events)}</calendar>\n\nRequest: ${c.request}`,
+    16000,
+  );
 
   // the model proposes; deterministic code validates every step before it can run
-  const out = res.parsed_output;
   const steps: PlanStep[] = [];
   const dropped: string[] = [];
   for (const s of out.steps) {

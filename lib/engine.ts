@@ -64,7 +64,7 @@ async function verify(ctx: Ctx, wfId: string, step: Step) {
 export async function gatherContext(ctx: Ctx) {
   const [mail, cal] = await Promise.all([
     runTool(ctx, undefined, { tool: "gmail.search", args: {}, description: "Look at important recent email" }).catch(() => ({ data: [] })),
-    runTool(ctx, undefined, { tool: "calendar.list", args: { days: 7 }, description: "Look at the next 7 days" }).catch(() => ({ data: [] })),
+    runTool(ctx, undefined, { tool: "calendar.list", args: { days: 7, pastDays: 1 }, description: "Look at yesterday and the next 7 days" }).catch(() => ({ data: [] })),
   ]);
   return { emails: mail.data as Email[], events: cal.data as CalEvent[] };
 }
@@ -175,6 +175,21 @@ export async function sweepFollowUps(ctx: Ctx, minGapMs = 5 * 60_000) {
       log(doc, { workflowId: t.workflowId, kind: "followup", ok: false, message: `No reply from ${to} yet. Ask yolo to send a nudge?` });
     }
   }
+}
+
+/** Send an email the user wrote or approved on the Compose screen: their tap on Send is the approval.
+ *  Runs as a one-step workflow so it gets the same verification, activity log and follow-up as any other send. */
+export async function sendNow(ctx: Ctx, mail: { to: string; subject: string; body: string; threadId?: string; followUpDays?: number }) {
+  const args = TOOLS["gmail.send"].args.parse(mail) as Record<string, unknown>;
+  const wf: Workflow = {
+    id: id(), request: `Send an email to ${mail.to}`, title: `Email to ${mail.to}`, summary: mail.subject, kind: "compose", status: "running",
+    steps: [{ id: id(), tool: "gmail.send", description: `Send "${mail.subject}" to ${mail.to}`, args, status: "pending", approved: true, attempts: 0 }],
+    createdAt: now(), updatedAt: now(),
+  };
+  ctx.doc.workflows.unshift(wf);
+  log(ctx.doc, { workflowId: wf.id, kind: "approval", tool: "gmail.send", ok: true, message: `You sent from Compose: ${mail.subject} → ${mail.to}` });
+  await advance(ctx, wf);
+  return wf;
 }
 
 /** Retry a failed workflow from its failed step, or cancel one that hasn't finished. */

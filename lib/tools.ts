@@ -1,6 +1,7 @@
 // The only actions the agent can take. Each tool declares its risk; the engine (not the model) decides
 // what runs automatically and what waits for the user's approval.
 import { z } from "zod";
+import { APP_QUERY, extractApplications, looksLikeApplication, upsertApplications } from "./features";
 import { eventIdFor, type Google } from "./google";
 import type { Risk, UserDoc } from "./types";
 
@@ -45,13 +46,24 @@ export const TOOLS = {
   "calendar.list": tool({
     risk: "read",
     label: "Read calendar",
-    args: z.object({ days: z.number().int().min(1).max(14).default(2) }),
+    args: z.object({ days: z.number().int().min(1).max(14).default(2), pastDays: z.number().int().min(0).max(7).default(0).describe("Also include this many past days") }),
     async run({ doc, google }, a) {
       const from = new Date();
       from.setHours(0, 0, 0, 0);
-      const to = new Date(from.getTime() + a.days * 864e5);
+      from.setDate(from.getDate() - a.pastDays);
+      const to = new Date(from.getTime() + (a.days + a.pastDays) * 864e5);
       if (google) return { data: await google.listEvents(from, to) };
       return { data: doc.mock.events.filter((e) => new Date(e.start) >= from && new Date(e.start) < to).sort((x, y) => x.start.localeCompare(y.start)) };
+    },
+  }),
+  "applications.scan": tool({
+    risk: "draft",
+    label: "Update application tracker",
+    args: z.object({}),
+    async run({ doc, google }) {
+      const mail = google ? await google.searchMail(APP_QUERY, 20) : doc.mock.inbox.filter(looksLikeApplication);
+      const r = upsertApplications(doc, await extractApplications(mail));
+      return { data: r, confirmation: `apps:${r.total}` };
     },
   }),
   "tasks.create": tool({
