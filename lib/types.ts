@@ -85,4 +85,5 @@ export type UserDoc = {
   idempotency: Record<string, { data: unknown; confirmation?: string }>;
   mock: { inbox: Email[]; events: CalEvent[]; drafts: { id: string; to: string; subject: string; body: string }[]; sent: { id: string; to: string; subject: string; body: string; at: string }[] };
   google?: { enc: string; email?: string }; // encrypted OAuth tokens
+  sweptAt?: string; // last follow-up check
 };

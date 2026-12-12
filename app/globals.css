@@ -258,7 +258,9 @@ textarea.preview.edit { width: 100%; border: 2px solid var(--accent); font: inhe
 .ev-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; background: var(--accent); }
 .ev.tool .ev-dot { background: var(--blue-deep); }
 .ev.approval .ev-dot { background: #ee9cb8; }
-.ev.system .ev-dot { background: #8fd3b5; }
+.ev.system .ev-dot, .ev.verify .ev-dot { background: #8fd3b5; }
+.ev.followup .ev-dot { background: #f5c46b; }
+a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
 .ev.bad .ev-dot, .ev.error .ev-dot { background: #e06666; }
 
 .task-list { list-style: none; margin: 14px 0 0; padding: 0; }

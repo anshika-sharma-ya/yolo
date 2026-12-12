@@ -1,31 +1,64 @@
-// Workflow state machine: understand → plan → prepare → approve → execute.
-// shortcut: no retries, provider verification or follow-ups yet; those arrive in phase 3
+// Workflow state machine: understand → plan → prepare → approve → execute → verify → follow up.
+import { googleConfigured, googleFor, isTransient, type ApiError } from "./google";
 import { makePlan } from "./planner";
 import { isTool, needsApproval, TOOLS, type Ctx, type ToolName } from "./tools";
 import type { ActivityEvent, Approval, CalEvent, Email, Step, UserDoc, Workflow } from "./types";
 
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const addrOf = (s: string) => s.match(/<([^>]+)>/)?.[1] ?? s.trim();
 
-export const ctxFor = (doc: UserDoc): Ctx => ({ doc });
+// Test hook: retry/verify delays are zeroed in tests.
+export const timing = { backoffMs: [500, 2000], verifyMs: 1500 };
+
+export const ctxFor = (doc: UserDoc): Ctx => ({ doc, google: doc.google && googleConfigured() ? googleFor(doc) : undefined });
 
 export function log(doc: UserDoc, e: Omit<ActivityEvent, "id" | "at">) {
   doc.activity.unshift({ id: id(), at: now(), ...e });
   doc.activity.length = Math.min(doc.activity.length, 500);
 }
 
-async function runTool(ctx: Ctx, wfId: string | undefined, step: Pick<Step, "tool" | "args" | "description">) {
+/** Retries only failures that can't have taken effect, so a send is never duplicated: a 429 is safe to retry,
+ *  but a 5xx or a dropped connection on a send might have gone through, so that one stops for the user. */
+const retryable = (name: ToolName, e: unknown) => isTransient(e) && (TOOLS[name].risk !== "send" || (e as ApiError).status === 429);
+
+async function runTool(ctx: Ctx, wfId: string | undefined, step: Pick<Step, "tool" | "args" | "description"> & { id?: string }) {
   const name = step.tool as ToolName;
   const t = TOOLS[name];
-  try {
-    // @ts-expect-error args are validated against this tool's own schema
-    const r = await t.run(ctx, t.args.parse(step.args));
-    log(ctx.doc, { workflowId: wfId, kind: "tool", tool: name, ok: true, message: `${t.label}: ${step.description}` });
-    return r;
-  } catch (e) {
-    log(ctx.doc, { workflowId: wfId, kind: "error", tool: name, ok: false, message: `${t.label} failed: ${(e as Error).message}` });
-    throw e;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // @ts-expect-error args are validated against this tool's own schema
+      const r = await t.run({ ...ctx, stepId: step.id }, t.args.parse(step.args));
+      log(ctx.doc, { workflowId: wfId, kind: "tool", tool: name, ok: true, message: `${t.label}: ${step.description}` });
+      return r;
+    } catch (e) {
+      const again = attempt < timing.backoffMs.length && retryable(name, e);
+      log(ctx.doc, { workflowId: wfId, kind: "error", tool: name, ok: false, message: `${t.label} failed: ${(e as Error).message}${again ? " · retrying" : ""}` });
+      if (!again) throw e;
+      await sleep(timing.backoffMs[attempt]);
+    }
   }
+}
+
+/** Asks the provider whether a write really happened; a few tries because Gmail and Calendar can lag a moment. */
+async function verify(ctx: Ctx, wfId: string, step: Step) {
+  const t = TOOLS[step.tool as ToolName];
+  if (!("verify" in t) || !step.confirmation) return true;
+  for (let i = 0; i < 3; i++) {
+    try {
+      // @ts-expect-error args are validated against this tool's own schema
+      if (await t.verify(ctx, t.args.parse(step.args), step.confirmation)) {
+        log(ctx.doc, { workflowId: wfId, kind: "verify", tool: step.tool, ok: true, message: `Confirmed: ${step.description}` });
+        return true;
+      }
+    } catch {
+      // treat a failed check like "not visible yet"
+    }
+    if (i < 2) await sleep(timing.verifyMs);
+  }
+  log(ctx.doc, { workflowId: wfId, kind: "verify", tool: step.tool, ok: false, message: `Couldn't confirm: ${step.description}` });
+  return false;
 }
 
 export async function gatherContext(ctx: Ctx) {
@@ -77,16 +110,96 @@ export async function advance(ctx: Ctx, wf: Workflow) {
       requestApproval(ctx.doc, wf, step);
       return setStatus(wf, "blocked");
     }
-    step.attempts++;
-    try {
-      const r = await runTool(ctx, wf.id, step);
-      Object.assign(step, { status: "done", result: r.data, confirmation: r.confirmation });
-    } catch (e) {
-      Object.assign(step, { status: "failed", error: (e as Error).message });
+    // a step that already ran (e.g. sent, then verification failed) is only re-verified, never re-run
+    const key = `${wf.id}:${step.id}`;
+    const prior = ctx.doc.idempotency[key];
+    if (!prior) {
+      step.attempts++;
+      try {
+        const r = await runTool(ctx, wf.id, step);
+        ctx.doc.idempotency[key] = { data: r.data, confirmation: r.confirmation };
+      } catch (e) {
+        const sendMaybe = TOOLS[step.tool].risk === "send" && isTransient(e);
+        Object.assign(step, { status: "failed", error: sendMaybe ? `${(e as Error).message}. It may have been sent: check your Sent folder before retrying.` : (e as Error).message });
+        return finish(ctx, wf, "failed");
+      }
+    }
+    const done = ctx.doc.idempotency[key];
+    Object.assign(step, { result: done.data, confirmation: done.confirmation });
+    if (!(await verify(ctx, wf.id, step))) {
+      Object.assign(step, { status: "failed", error: "Couldn't confirm this happened. Retry checks again." });
       return finish(ctx, wf, "failed");
     }
+    Object.assign(step, { status: "done", error: undefined });
+    if (step.tool === "gmail.send") addFollowUp(ctx.doc, wf, step);
   }
   finish(ctx, wf, "completed");
+}
+
+function addFollowUp(doc: UserDoc, wf: Workflow, step: Step) {
+  const a = step.args as { to: string; subject: string; followUpDays?: number };
+  if (!a.followUpDays) return;
+  const to = addrOf(a.to);
+  doc.tasks.push({
+    id: id(),
+    title: `Reply from ${to}: ${a.subject.replace(/^Re:\s*/i, "")}`,
+    due: new Date(Date.now() + a.followUpDays * 864e5).toISOString(),
+    done: false,
+    source: "followup",
+    workflowId: wf.id,
+    check: { to, after: now() },
+  });
+  log(doc, { workflowId: wf.id, kind: "followup", message: `I'll watch for a reply from ${to} for ${a.followUpDays} day${a.followUpDays > 1 ? "s" : ""}` });
+}
+
+/** Checks open follow-ups for replies. Throttled, because the app polls state every 20 s. */
+export async function sweepFollowUps(ctx: Ctx, minGapMs = 5 * 60_000) {
+  const { doc } = ctx;
+  if (doc.sweptAt && Date.now() - Date.parse(doc.sweptAt) < minGapMs) return;
+  doc.sweptAt = now();
+  for (const t of doc.tasks.filter((x) => x.check && !x.done)) {
+    const { to, after } = t.check!;
+    let replied = false;
+    try {
+      replied = ctx.google
+        ? (await ctx.google.searchMail(`from:${to} after:${Math.floor(Date.parse(after) / 1000)}`, 1)).length > 0
+        : doc.mock.inbox.some((m) => addrOf(m.from).toLowerCase() === to.toLowerCase() && m.date > after);
+    } catch {
+      continue; // try again next sweep
+    }
+    if (replied) {
+      t.done = true;
+      log(doc, { workflowId: t.workflowId, kind: "followup", ok: true, message: `${to} replied. Follow-up closed.` });
+    } else if (t.due && Date.parse(t.due) < Date.now() && !t.notified) {
+      t.notified = true;
+      log(doc, { workflowId: t.workflowId, kind: "followup", ok: false, message: `No reply from ${to} yet. Ask yolo to send a nudge?` });
+    }
+  }
+}
+
+/** Retry a failed workflow from its failed step, or cancel one that hasn't finished. */
+export async function control(ctx: Ctx, wfId: string, action: "retry" | "cancel") {
+  const wf = ctx.doc.workflows.find((w) => w.id === wfId);
+  if (!wf) throw new Error("Workflow not found");
+  if (action === "cancel") {
+    if (["completed", "cancelled"].includes(wf.status)) throw new Error("This one is already finished");
+    for (const a of ctx.doc.approvals.filter((x) => x.workflowId === wf.id && x.status === "pending")) Object.assign(a, { status: "rejected", decidedAt: now() });
+    for (const s of wf.steps.filter((x) => x.status === "pending" || x.status === "waiting_approval")) s.status = "skipped";
+    setStatus(wf, "cancelled");
+    log(ctx.doc, { workflowId: wf.id, kind: "system", message: `Cancelled: ${wf.title}` });
+    return wf;
+  }
+  if (wf.status !== "failed") throw new Error("Only failed workflows can be retried");
+  const step = wf.steps.find((s) => s.status === "failed");
+  if (step) {
+    Object.assign(step, { status: "pending", error: undefined });
+    // a send that never got confirmed needs a fresh OK: the user may have found it already went out
+    if (TOOLS[step.tool as ToolName]?.risk === "send" && !ctx.doc.idempotency[`${wf.id}:${step.id}`]) step.approved = false;
+  }
+  log(ctx.doc, { workflowId: wf.id, kind: "system", message: `Retrying: ${wf.title}` });
+  setStatus(wf, "running");
+  await advance(ctx, wf);
+  return wf;
 }
 
 function setStatus(wf: Workflow, status: Workflow["status"]) {

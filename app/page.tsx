@@ -7,6 +7,8 @@ type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" |
 type State = {
   user: { name: string; prefs: string[] };
   claude: boolean;
+  google: { available: boolean; email: string | null };
+  agendaError: boolean;
   workflows: Workflow[];
   approvals: Approval[];
   activity: ActivityEvent[];
@@ -17,6 +19,13 @@ type State = {
 const PROMPTS = ["Prep me for tomorrow and handle important emails", "Fix my calendar clashes", "Plan my week"];
 const TONES = ["blue", "pink", "yellow", "lilac", "mint"];
 const MAIL_TOOLS = ["gmail.send", "gmail.draft"];
+const GOOGLE_RESULT: Record<string, string> = {
+  connected: "Google connected ✓",
+  denied: "Google wasn't connected",
+  expired: "That sign-in expired. Try again.",
+  failed: "Couldn't connect Google. Try again.",
+  not_configured: "Google isn't set up on this server yet",
+};
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
@@ -48,6 +57,14 @@ export default function Home() {
   const refresh = useCallback(() => api<State>("/api/state").then(setState).catch((e) => flash(e.message)), []);
 
   useEffect(() => setOnboarded(localStorage.getItem("yolo:onboarded") === "1"), []);
+  // back from Google sign-in: show the result once and clean the URL
+  useEffect(() => {
+    const r = new URLSearchParams(location.search).get("google");
+    if (!r) return;
+    flash(GOOGLE_RESULT[r] ?? "Google sign-in finished");
+    setScreen("me");
+    history.replaceState(null, "", "/");
+  }, []);
   useEffect(() => {
     if (!onboarded) return;
     refresh();
@@ -89,6 +106,7 @@ export default function Home() {
     });
   const decide = (a: Approval, approve: boolean, args?: Record<string, unknown>) =>
     act(() => api(`/api/approvals/${a.id}`, { approve, args }), approve ? `Approved: ${a.title.toLowerCase()}` : `Skipped: ${a.title.toLowerCase()}`);
+  const control = (wf: Workflow, action: "retry" | "cancel") => act(() => api(`/api/workflows/${wf.id}`, { action }), action === "retry" ? "Trying again" : "Cancelled");
 
   if (onboarded === null) return <div className="splash" />;
   if (!onboarded)
@@ -179,7 +197,7 @@ export default function Home() {
             <AskBox busy={busy} onSend={(r) => send(r)} />
             {busy && <div className="card thinking">Planning… reading your inbox and calendar</div>}
             {s.workflows.length === 0 && !busy && <div className="card empty">Your requests and yolo&apos;s plans show up here.</div>}
-            {s.workflows.map((w) => <WorkflowCard key={w.id} wf={w} onAnswer={(a) => send(a, w.id)} onOpenApprovals={() => setScreen("approvals")} busy={busy} />)}
+            {s.workflows.map((w) => <WorkflowCard key={w.id} wf={w} onAnswer={(a) => send(a, w.id)} onOpenApprovals={() => setScreen("approvals")} onControl={(x) => control(w, x)} busy={busy} />)}
           </section>
         )}
 
@@ -225,7 +243,24 @@ export default function Home() {
             <div className="card me">
               <span className="avatar xl">{initial(s.user.name)}</span>
               <h3>{s.user.name === "there" ? "You" : s.user.name}</h3>
-              <p className="muted small">{s.claude ? "Planning with Claude" : "Practice mode: built-in plans"} · Practice inbox and calendar</p>
+              <p className="muted small">{s.claude ? "Planning with Claude" : "Practice mode: built-in plans"} · {s.google.email ? "Your Gmail and Calendar" : "Practice inbox and calendar"}</p>
+            </div>
+            <div className="card">
+              <h3 className="card-title">Google</h3>
+              {s.google.email ? (
+                <>
+                  <p className="muted small">Connected as <b>{s.google.email}</b>. yolo reads your inbox and calendar, and only sends or changes things after you approve.</p>
+                  {s.agendaError && <p className="note">Couldn&apos;t reach your calendar just now. If this keeps happening, reconnect Google.</p>}
+                  <button className="btn ghost wide" disabled={busy} onClick={() => act(() => api("/api/google/disconnect", {}), "Google disconnected")}>Disconnect Google</button>
+                </>
+              ) : s.google.available ? (
+                <>
+                  <p className="muted small">Connect Gmail and Google Calendar so yolo works on your real inbox and schedule. Nothing is sent or changed without your OK.</p>
+                  <a className="btn go wide" href="/api/google/connect">Connect Google</a>
+                </>
+              ) : (
+                <p className="muted small">Using a practice inbox and calendar. To use real Gmail and Calendar, add Google keys on the server (see .env.example).</p>
+              )}
             </div>
             <div className="card">
               <h3 className="card-title">What yolo remembers</h3>
@@ -299,7 +334,7 @@ function AskBox({ onSend, busy, autoFocus }: { onSend: (r: string) => void; busy
 const STATUS_LABEL: Record<string, string> = { running: "running", blocked: "needs you", paused: "paused", failed: "failed", completed: "done ✓", cancelled: "cancelled" };
 const STEP_ICON: Record<string, string> = { pending: "○", waiting_approval: "•", done: "✓", failed: "!", skipped: "–" };
 
-function WorkflowCard({ wf, onAnswer, onOpenApprovals, busy }: { wf: Workflow; onAnswer: (a: string) => void; onOpenApprovals: () => void; busy: boolean }) {
+function WorkflowCard({ wf, onAnswer, onOpenApprovals, onControl, busy }: { wf: Workflow; onAnswer: (a: string) => void; onOpenApprovals: () => void; onControl: (a: "retry" | "cancel") => void; busy: boolean }) {
   const [ans, setAns] = useState("");
   const waiting = wf.steps.some((x) => x.status === "waiting_approval");
   return (
@@ -338,6 +373,12 @@ function WorkflowCard({ wf, onAnswer, onOpenApprovals, busy }: { wf: Workflow; o
           ))}
         </ol>
         {waiting && <button className="btn go wide" onClick={onOpenApprovals}>Review what needs your OK</button>}
+        {(wf.status === "failed" || wf.status === "blocked") && (
+          <div className="actions">
+            <button className="btn ghost" disabled={busy} onClick={() => onControl("cancel")}>Cancel</button>
+            {wf.status === "failed" && wf.steps.some((x) => x.status === "failed") && <button className="btn go" disabled={busy} onClick={() => onControl("retry")}>Retry</button>}
+          </div>
+        )}
       </div>
     </article>
   );
@@ -393,7 +434,7 @@ function Tasks({ tasks, onBack, onAdd, onToggle }: { tasks: Task[]; onBack: () =
             <button className="check" aria-label={t.done ? "Mark as not done" : "Mark as done"} onClick={() => onToggle(t)}>{t.done ? "✓" : ""}</button>
             <div>
               <p>{t.title}</p>
-              <span className="time">{t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
+              <span className="time">{t.source === "followup" ? (t.notified ? "no reply yet" : "watching for a reply") : t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
             </div>
           </li>
         ))}

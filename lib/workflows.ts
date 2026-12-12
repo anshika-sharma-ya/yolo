@@ -22,10 +22,11 @@ export const WORKFLOWS: Template[] = [
     offline(c) {
       const steps: PlanStep[] = [];
       for (const m of c.emails.filter((e) => e.important).slice(0, 2)) {
-        const body = `Hi ${nameOf(m.from)},\n\nThank you for your email. ${/availability|chat/i.test(m.snippet) ? "I'm free tomorrow between 11 AM and 1 PM, or Thursday after 3 PM. Whichever suits you." : "That works for me, I'll take care of it and confirm once done."}\n\nBest,\nAnsy`;
+        const asks = /availability|chat/i.test(m.snippet);
+        const body = `Hi ${nameOf(m.from)},\n\nThank you for your email. ${asks ? "I'm free tomorrow between 11 AM and 1 PM, or Thursday after 3 PM. Whichever suits you." : "That works for me, I'll take care of it and confirm once done."}\n\nBest,\nAnsy`;
         const mailArgs = { to: addrOf(m.from), subject: m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, body, threadId: m.threadId };
         steps.push({ tool: "gmail.draft", description: `Draft a reply to ${nameOf(m.from)}`, args: mailArgs });
-        steps.push({ tool: "gmail.send", description: `Send the reply to ${nameOf(m.from)}`, args: mailArgs });
+        steps.push({ tool: "gmail.send", description: `Send the reply to ${nameOf(m.from)}`, args: asks ? { ...mailArgs, followUpDays: 3 } : mailArgs });
         if (/by (friday|monday|tomorrow)/i.test(m.snippet)) steps.push({ tool: "tasks.create", description: "Track the promised work", args: { title: `Follow through: ${m.subject.replace(/^Re:\s*/, "")}` } });
       }
       const ev = [...c.events].sort((a, b) => a.start.localeCompare(b.start));
