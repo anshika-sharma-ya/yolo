@@ -66,7 +66,7 @@ test("daily brief: counts what matters today", async () => {
   const doc = newUserDoc(crypto.randomUUID());
   doc.tasks.push({ id: "t", title: "Submit report", due: new Date().toISOString(), done: false, source: "user" });
   const b = await makeBrief(doc, doc.mock.inbox, doc.mock.events);
-  assert.equal(b.emails.length, 2);
+  assert.equal(b.emails.length, 3);
   assert.deepEqual(b.due.map((t) => t.title), ["Submit report"]);
   assert.match(b.headline, /^Today: /);
 });

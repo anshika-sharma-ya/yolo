@@ -1,6 +1,7 @@
 // Workflow state machine: understand → plan → prepare → approve → execute → verify → follow up.
 import { googleConfigured, googleFor, isTransient, type ApiError } from "./google";
 import { makePlan } from "./planner";
+import { award } from "./rewards";
 import { isTool, needsApproval, TOOLS, type Ctx, type ToolName } from "./tools";
 import type { ActivityEvent, Approval, CalEvent, Email, Step, UserDoc, Workflow } from "./types";
 
@@ -102,6 +103,12 @@ export async function advance(ctx: Ctx, wf: Workflow) {
   for (const step of wf.steps) {
     if (step.status === "done" || step.status === "skipped") continue;
     if (step.status === "waiting_approval") return setStatus(wf, "blocked");
+    resolveFiles(wf, step);
+    if (step.status === "scheduled" || (step.approved && isLater(step))) {
+      if (step.status !== "scheduled") log(ctx.doc, { workflowId: wf.id, kind: "system", tool: step.tool, message: `Scheduled for ${new Date(String(step.args.sendAt)).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}: ${step.description}` });
+      step.status = "scheduled";
+      return setStatus(wf, "scheduled");
+    }
     if (!isTool(step.tool)) {
       Object.assign(step, { status: "failed", error: "Unknown tool" });
       return finish(ctx, wf, "failed");
@@ -131,7 +138,10 @@ export async function advance(ctx: Ctx, wf: Workflow) {
       return finish(ctx, wf, "failed");
     }
     Object.assign(step, { status: "done", error: undefined });
-    if (step.tool === "gmail.send") addFollowUp(ctx.doc, wf, step);
+    if (step.tool === "gmail.send") {
+      addFollowUp(ctx.doc, wf, step);
+      reward(ctx.doc, "email");
+    }
   }
   finish(ctx, wf, "completed");
 }
@@ -179,7 +189,7 @@ export async function sweepFollowUps(ctx: Ctx, minGapMs = 5 * 60_000) {
 
 /** Send an email the user wrote or approved on the Compose screen: their tap on Send is the approval.
  *  Runs as a one-step workflow so it gets the same verification, activity log and follow-up as any other send. */
-export async function sendNow(ctx: Ctx, mail: { to: string; subject: string; body: string; threadId?: string; followUpDays?: number }) {
+export async function sendNow(ctx: Ctx, mail: { to: string; subject: string; body: string; threadId?: string; followUpDays?: number; sendAt?: string }) {
   const args = TOOLS["gmail.send"].args.parse(mail) as Record<string, unknown>;
   const wf: Workflow = {
     id: id(), request: `Send an email to ${mail.to}`, title: `Email to ${mail.to}`, summary: mail.subject, kind: "compose", status: "running",
@@ -199,7 +209,7 @@ export async function control(ctx: Ctx, wfId: string, action: "retry" | "cancel"
   if (action === "cancel") {
     if (["completed", "cancelled"].includes(wf.status)) throw new Error("This one is already finished");
     for (const a of ctx.doc.approvals.filter((x) => x.workflowId === wf.id && x.status === "pending")) Object.assign(a, { status: "rejected", decidedAt: now() });
-    for (const s of wf.steps.filter((x) => x.status === "pending" || x.status === "waiting_approval")) s.status = "skipped";
+    for (const s of wf.steps.filter((x) => ["pending", "waiting_approval", "scheduled"].includes(x.status))) s.status = "skipped";
     setStatus(wf, "cancelled");
     log(ctx.doc, { workflowId: wf.id, kind: "system", message: `Cancelled: ${wf.title}` });
     return wf;
@@ -217,13 +227,39 @@ export async function control(ctx: Ctx, wfId: string, action: "retry" | "cancel"
   return wf;
 }
 
+const isLater = (step: Step) => typeof step.args.sendAt === "string" && Date.parse(step.args.sendAt) > Date.now();
+
+/** `attachments: ["@files"]` means "the files earlier steps of this plan made". Resolved once, before approval, so the preview is exact. */
+function resolveFiles(wf: Workflow, step: Step) {
+  const a = step.args.attachments;
+  if (!Array.isArray(a) || !a.includes("@files")) return;
+  const made = wf.steps.map((s) => (s.result as { fileId?: string } | undefined)?.fileId).filter((x): x is string => !!x);
+  step.args = { ...step.args, attachments: [...a.filter((x) => x !== "@files"), ...made] };
+}
+
+/** Sends whatever was scheduled and is now due. Runs on app load and from the cron. */
+export async function runDue(ctx: Ctx) {
+  for (const wf of ctx.doc.workflows.filter((w) => w.status === "scheduled")) {
+    const due = wf.steps.filter((s) => s.status === "scheduled" && !isLater(s));
+    if (!due.length) continue;
+    for (const s of due) s.status = "pending";
+    await advance(ctx, wf);
+  }
+}
+
 function setStatus(wf: Workflow, status: Workflow["status"]) {
   wf.status = status;
   wf.updatedAt = now();
 }
 
+/** Points + any new badge, logged so the user sees it in Activity. */
+export function reward(doc: UserDoc, event: Parameters<typeof award>[1]) {
+  for (const b of award(doc, event)) log(doc, { kind: "reward", ok: true, message: `New badge: ${b.emoji} ${b.name}` });
+}
+
 function finish(ctx: Ctx, wf: Workflow, status: "completed" | "failed") {
   setStatus(wf, status);
+  if (status === "completed" && wf.steps.some((s) => s.status === "done")) reward(ctx.doc, "workflow");
   log(ctx.doc, { workflowId: wf.id, kind: "system", ok: status === "completed", message: status === "completed" ? `Done: ${wf.title}` : `Stopped: ${wf.title} needs a look` });
 }
 

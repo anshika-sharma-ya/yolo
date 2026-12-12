@@ -8,6 +8,7 @@ const Body = z.object({
   body: z.string().min(1).max(20000),
   threadId: z.string().optional(),
   followUpDays: z.number().int().min(1).max(14).optional(),
+  sendAt: z.string().optional(),
 });
 
 // The user tapped Send on an email they just reviewed: that tap is the approval.

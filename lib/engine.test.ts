@@ -28,8 +28,10 @@ async function approveAll(doc: UserDoc) {
 test("tokens round-trip and tampering is detected", () => {
   const s = seal({ a: 1 });
   assert.deepEqual(open(s), { a: 1 });
-  const bad = s.slice(0, -2) + (s.endsWith("A") ? "BB" : "AA");
-  assert.throws(() => open(bad));
+  const [iv, tag, body] = s.split(".");
+  const flipped = Buffer.from(body, "base64url");
+  flipped[0] ^= 1; // change one byte of the ciphertext
+  assert.throws(() => open([iv, tag, flipped.toString("base64url")].join(".")));
 });
 
 test("MIME: UTF-8 subject, reply headers, no header injection", () => {

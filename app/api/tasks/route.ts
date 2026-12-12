@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { reward } from "@/lib/engine";
+import { unaward } from "@/lib/rewards";
 import { withUser } from "@/lib/session";
 
 const Add = z.object({ title: z.string().trim().min(1).max(200), due: z.string().optional() });
@@ -20,6 +22,7 @@ export async function PATCH(req: Request) {
   return withUser((doc) => {
     const t = doc.tasks.find((x) => x.id === body.data.id);
     if (!t) throw new Error("Task not found");
+    if (t.done !== body.data.done) body.data.done ? reward(doc, "task") : unaward(doc, "task");
     t.done = body.data.done;
     return t;
   });

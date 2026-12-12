@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { Brief } from "@/lib/features";
-import type { ActivityEvent, Application, Approval, CalEvent, Task, Workflow } from "@/lib/types";
+import type { MoneyItem } from "@/lib/money";
+import { BADGES, level, type Rewards } from "@/lib/rewards";
+import type { ActivityEvent, Application, Approval, CalEvent, Email, Task, Workflow } from "@/lib/types";
 
-type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" | "me" | "compose" | "apps";
-type ComposeSeed = { to?: string; prompt?: string; followUp?: boolean };
+type Screen = "home" | "ask" | "schedule" | "approvals" | "tasks" | "activity" | "me" | "compose" | "apps" | "money" | "focus";
+type ComposeSeed = { to?: string; prompt?: string; followUp?: boolean; subject?: string; body?: string; threadId?: string; channel?: "email" | "whatsapp" };
 type State = {
   user: { name: string; prefs: string[] };
-  claude: boolean;
+  ai: "claude" | "gemini" | null;
   google: { available: boolean; email: string | null };
   agendaError: boolean;
   workflows: Workflow[];
@@ -16,10 +18,20 @@ type State = {
   activity: ActivityEvent[];
   tasks: Task[];
   applications: Application[];
+  money: MoneyItem[];
+  rewards: Rewards;
   agenda: CalEvent[];
 };
 
-const PROMPTS = ["Prep me for tomorrow and handle important emails", "Fix my calendar clashes", "Plan my week", "Update my application tracker", "Follow up on my last meeting"];
+const PROMPTS = [
+  "Prep me for tomorrow and handle important emails",
+  "Make my resume: B.Tech CSE 2027, React + Node, built a UPI fraud detector, intern at Kite Labs",
+  "Make a 6-slide ppt on climate change for my class",
+  "Check my returns, renewals and bills",
+  "Update my application tracker",
+  "Follow up on my last meeting",
+  "Plan my week",
+];
 const TONES = ["blue", "pink", "yellow", "lilac", "mint"];
 const MAIL_TOOLS = ["gmail.send", "gmail.draft"];
 const GOOGLE_RESULT: Record<string, string> = {
@@ -151,6 +163,7 @@ export default function Home() {
     <div className="app">
       <header className="top">
         <span className="logo"><Mark />yolo</span>
+        {s && <button className="points" aria-label={`${s.rewards.points} points, ${s.rewards.streak}-day streak`} onClick={() => setScreen("me")}>⭐ {s.rewards.points}{s.rewards.streak > 1 ? ` · 🔥${s.rewards.streak}` : ""}</button>}
         <button className="round" aria-label="Activity" onClick={() => setScreen("activity")}><Icon d="M6 8a6 6 0 1112 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 004 0" /></button>
         <button className="round" aria-label="Schedule" onClick={() => setScreen("schedule")}><Icon d="M4 6h16v14H4zM4 10h16M9 3v4M15 3v4" /></button>
         <button className="avatar" aria-label="Your profile" onClick={() => setScreen("me")}>{initial(s?.user.name)}</button>
@@ -163,7 +176,7 @@ export default function Home() {
           <div className="home-grid">
             <div className="home-main">
               <p className="hello">{greeting()}{s.user.name !== "there" ? `, ${s.user.name}` : ""} 👋</p>
-              {brief && <BriefCard brief={brief} waiting={pending.length} onRefresh={() => loadBrief(true)} onApprovals={() => setScreen("approvals")} />}
+              {brief && <BriefCard brief={brief} waiting={pending.length} onRefresh={() => loadBrief(true)} onApprovals={() => setScreen("approvals")} onReply={(m, body) => compose({ to: m.from.match(/<(.+)>/)?.[1] ?? m.from, subject: m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, body, threadId: m.threadId })} />}
               <section className="card today-card">
                 <div className="today-head">
                   <div>
@@ -206,6 +219,8 @@ export default function Home() {
                 <Tile tone="lilac" title="Activity" sub="What yolo did" onClick={() => setScreen("activity")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z" big />} />
                 <Tile tone="pink" title="Write an email" sub="AI drafts, you send" onClick={() => compose()} art={<Icon d="M4 6h16v12H4zM4 7l8 6 8-6" big />} />
                 <Tile tone="blue" title="Applications" sub={`${s.applications.filter((a) => a.status !== "rejected").length} active`} onClick={() => setScreen("apps")} art={<Icon d="M4 7h16v12H4zM9 7V5h6v2" big />} />
+                <Tile tone="yellow" title="Money & deadlines" sub={`${s.money.filter((m) => !m.done).length} to watch`} onClick={() => setScreen("money")} art={<Icon d="M3 7h18v10H3zM7 12h.01M17 12h.01M12 9.5a2.5 2.5 0 110 5 2.5 2.5 0 010-5z" big />} />
+                <Tile tone="mint" title="Focus timer" sub="Earn +15 per session" onClick={() => setScreen("focus")} art={<Icon d="M12 8v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18zM9 2h6" big />} />
               </div>
             </div>
             <aside className="home-side"><Schedule agenda={s.agenda} /></aside>
@@ -217,7 +232,7 @@ export default function Home() {
         {s && screen === "ask" && (
           <section className="chat">
             <Back title="Ask yolo" onBack={() => setScreen("home")} />
-            {!s.claude && <p className="note">Practice mode: plans come from built-in templates. Add an ANTHROPIC_API_KEY to plan any request with Claude.</p>}
+            {!s.ai && <p className="note">Practice mode: plans come from built-in templates. Add a free GEMINI_API_KEY (or ANTHROPIC_API_KEY) to plan any request with AI.</p>}
             <AskBox busy={busy} onSend={(r) => send(r)} />
             {busy && <div className="card thinking">Planning… reading your inbox and calendar</div>}
             {s.workflows.length === 0 && !busy && <div className="card empty">Your requests and yolo&apos;s plans show up here.</div>}
@@ -226,6 +241,19 @@ export default function Home() {
         )}
 
         {s && screen === "compose" && <Compose key={JSON.stringify(seed)} seed={seed} busy={busy} onBack={() => setScreen("home")} act={act} onSent={() => setScreen("activity")} />}
+
+        {s && screen === "money" && (
+          <Money
+            items={s.money}
+            busy={busy}
+            onBack={() => setScreen("home")}
+            onScan={() => act(() => api("/api/ask", { request: "Check my returns, renewals and bills" }), "Checked your email")}
+            onDone={(m) => act(() => api("/api/money", { id: m.id, done: !m.done }, "PATCH"))}
+            onCancelEmail={(m) => compose({ prompt: `Please cancel my ${m.merchant} ${m.kind === "subscription" ? "subscription and stop the autopay/auto-debit" : "order and start a return"}. ${m.title}.` })}
+          />
+        )}
+
+        {s && screen === "focus" && <Focus busy={busy} act={act} onBack={() => setScreen("home")} />}
 
         {s && screen === "apps" && <Apps apps={s.applications} busy={busy} onBack={() => setScreen("home")} onScan={() => act(() => api("/api/ask", { request: "Update my application tracker" }), "Tracker updated")} />}
 
@@ -272,7 +300,7 @@ export default function Home() {
             <div className="card me">
               <span className="avatar xl">{initial(s.user.name)}</span>
               <h3>{s.user.name === "there" ? "You" : s.user.name}</h3>
-              <p className="muted small">{s.claude ? "Planning with Claude" : "Practice mode: built-in plans"} · {s.google.email ? "Your Gmail and Calendar" : "Practice inbox and calendar"}</p>
+              <p className="muted small">{s.ai ? `Planning with ${s.ai === "claude" ? "Claude" : "Gemini"}` : "Practice mode: built-in plans"} · {s.google.email ? "Your Gmail and Calendar" : "Practice inbox and calendar"}</p>
             </div>
             <div className="card">
               <h3 className="card-title">Google</h3>
@@ -295,6 +323,7 @@ export default function Home() {
               <h3 className="card-title">What yolo remembers</h3>
               <ul className="prefs">{s.user.prefs.map((p) => <li key={p}>{p}</li>)}</ul>
             </div>
+            <RewardsCard r={s.rewards} />
             <FeedbackCard busy={busy} onSend={(rating, text) => act(() => api("/api/feedback", { rating, text }), "Thanks! Feedback sent 💜")} />
             <div className="card">
               <h3 className="card-title">Your data</h3>
@@ -374,15 +403,17 @@ function AskBox({ onSend, busy, autoFocus }: { onSend: (r: string) => void; busy
         {PROMPTS.map((p) => <button type="button" key={p} className="chip" onClick={() => setV(p)}>{p}</button>)}
       </div>
       <div className="composer">
-        <input autoFocus={autoFocus} value={v} onChange={(e) => setV(e.target.value)} placeholder="Ask yolo to…" aria-label="Ask yolo" maxLength={2000} />
+        <input autoFocus={autoFocus} value={v} onChange={(e) => setV(e.target.value)} placeholder="Ask yolo to… (or tap the mic)" aria-label="Ask yolo" maxLength={2000} />
+        <Mic onText={(t) => setV((p) => (p ? `${p} ${t}` : t))} />
         <button type="submit" className="icon-btn send" aria-label="Send" disabled={busy}><Icon d="M12 19V5M5 12l7-7 7 7" /></button>
       </div>
     </form>
   );
 }
 
-const STATUS_LABEL: Record<string, string> = { running: "running", blocked: "needs you", paused: "paused", failed: "failed", completed: "done ✓", cancelled: "cancelled" };
-const STEP_ICON: Record<string, string> = { pending: "○", waiting_approval: "•", done: "✓", failed: "!", skipped: "–" };
+const STATUS_LABEL: Record<string, string> = { running: "running", blocked: "needs you", scheduled: "scheduled ⏰", paused: "paused", failed: "failed", completed: "done ✓", cancelled: "cancelled" };
+const STEP_ICON: Record<string, string> = { pending: "○", waiting_approval: "•", scheduled: "⏰", done: "✓", failed: "!", skipped: "–" };
+type StepOut = { fileId?: string; name?: string; link?: string };
 
 function WorkflowCard({ wf, onAnswer, onOpenApprovals, onControl, busy }: { wf: Workflow; onAnswer: (a: string) => void; onOpenApprovals: () => void; onControl: (a: "retry" | "cancel") => void; busy: boolean }) {
   const [ans, setAns] = useState("");
@@ -418,12 +449,18 @@ function WorkflowCard({ wf, onAnswer, onOpenApprovals, onControl, busy }: { wf: 
               <span>
                 {x.description}
                 {x.error && <em className="err"> · {x.error}</em>}
+                {x.status === "done" && (x.result as StepOut)?.fileId && (
+                  <a className="file-chip" href={`/api/files/${(x.result as StepOut).fileId}`} download>⬇ {(x.result as StepOut).name}</a>
+                )}
+                {x.status === "done" && (x.result as StepOut)?.link && (
+                  <a className="file-chip wa" href={(x.result as StepOut).link} target="_blank" rel="noopener noreferrer">Open in WhatsApp</a>
+                )}
               </span>
             </li>
           ))}
         </ol>
         {waiting && <button className="btn go wide" onClick={onOpenApprovals}>Review what needs your OK</button>}
-        {(wf.status === "failed" || wf.status === "blocked") && (
+        {(wf.status === "failed" || wf.status === "blocked" || wf.status === "scheduled") && (
           <div className="actions">
             <button className="btn ghost" disabled={busy} onClick={() => onControl("cancel")}>Cancel</button>
             {wf.status === "failed" && wf.steps.some((x) => x.status === "failed") && <button className="btn go" disabled={busy} onClick={() => onControl("retry")}>Retry</button>}
@@ -484,7 +521,7 @@ function Tasks({ tasks, onBack, onAdd, onToggle, onNudge }: { tasks: Task[]; onB
             <button className="check" aria-label={t.done ? "Mark as not done" : "Mark as done"} onClick={() => onToggle(t)}>{t.done ? "✓" : ""}</button>
             <div>
               <p>{t.title}</p>
-              <span className="time">{t.source === "followup" ? (t.notified ? "no reply yet" : "watching for a reply") : t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
+              <span className="time">{t.source === "followup" ? (t.notified ? "no reply yet" : "watching for a reply") : t.moneyId ? "money & deadlines" : t.source === "workflow" ? "from yolo" : "added by you"}{t.due ? ` · due ${new Date(t.due).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</span>
             </div>
             {t.check && !t.done && t.notified && <button className="chip nudge" onClick={() => onNudge(t)}>Send a nudge</button>}
           </li>
@@ -554,7 +591,15 @@ function Schedule({ agenda, onBack }: { agenda: CalEvent[]; onBack?: () => void 
   );
 }
 
-function BriefCard({ brief, waiting, onRefresh, onApprovals }: { brief: Brief; waiting: number; onRefresh: () => void; onApprovals: () => void }) {
+function BriefCard({ brief, waiting, onRefresh, onApprovals, onReply }: { brief: Brief; waiting: number; onRefresh: () => void; onApprovals: () => void; onReply: (m: Email, body: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [replies, setReplies] = useState<string[] | null>(null);
+  const showReplies = (m: Email) => {
+    if (open === m.id) return setOpen(null);
+    setOpen(m.id);
+    setReplies(null);
+    api<{ replies: string[] }>("/api/replies", m).then((r) => setReplies(r.replies)).catch(() => setReplies([]));
+  };
   return (
     <section className="card brief">
       <div className="today-head">
@@ -564,7 +609,20 @@ function BriefCard({ brief, waiting, onRefresh, onApprovals }: { brief: Brief; w
       <p className="brief-head">{brief.headline}</p>
       <ul className="brief-list">
         {brief.meetings.slice(0, 3).map((m) => <li key={m.id}>📅 {time(m.start)} {m.title}</li>)}
-        {brief.emails.slice(0, 3).map((m) => <li key={m.id}>✉️ {m.from.replace(/<.*>/, "").trim()}: {m.subject}</li>)}
+        {brief.emails.slice(0, 3).map((m) => (
+          <li key={m.id}>
+            <div className="mail-line">
+              <span>✉️ {m.from.replace(/<.*>/, "").trim()}: {m.subject}</span>
+              <button className="chip tiny" aria-expanded={open === m.id} onClick={() => showReplies(m)}>Reply</button>
+            </div>
+            {open === m.id && (
+              <div className="replies">
+                {!replies && <span className="muted small">Thinking of replies…</span>}
+                {replies?.map((r) => <button key={r} className="chip reply" onClick={() => onReply(m, r)}>{r}</button>)}
+              </div>
+            )}
+          </li>
+        ))}
         {brief.due.map((t) => <li key={t.id}>✅ Due: {t.title}</li>)}
         {brief.followUps > 0 && <li>⏳ {brief.followUps} email{brief.followUps > 1 ? "s" : ""} still waiting for a reply</li>}
       </ul>
@@ -573,45 +631,209 @@ function BriefCard({ brief, waiting, onRefresh, onApprovals }: { brief: Brief; w
   );
 }
 
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+
 function Compose({ seed, busy, onBack, onSent, act }: { seed: ComposeSeed; busy: boolean; onBack: () => void; onSent: () => void; act: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
+  const [channel, setChannel] = useState<"email" | "whatsapp">(seed.channel ?? "email");
   const [to, setTo] = useState(seed.to ?? "");
+  const [phone, setPhone] = useState("");
   const [prompt, setPrompt] = useState(seed.prompt ?? "");
-  const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
+  const [draft, setDraft] = useState<{ subject: string; body: string } | null>(seed.body ? { subject: seed.subject ?? "", body: seed.body } : null);
   const [followUp, setFollowUp] = useState(seed.followUp ?? false);
-  const validTo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim());
+  const [later, setLater] = useState("");
+  const email = channel === "email";
+  const validTo = email ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim()) : phone === "" || /^\+?\d[\d\s-]{7,16}$/.test(phone.trim());
+  const digits = phone.replace(/\D/g, "");
+  const waLink = draft && `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}?text=${encodeURIComponent(draft.body)}`;
   return (
     <section>
-      <Back title="Write an email" onBack={onBack} />
+      <Back title="Write a message" onBack={onBack} />
       <p className="muted">Say what you want. yolo writes it, you check it, then one tap sends it.</p>
+      <div className="seg-toggle" role="tablist" aria-label="Send by">
+        <button role="tab" aria-selected={email} className={email ? "on" : ""} onClick={() => setChannel("email")}>✉️ Email</button>
+        <button role="tab" aria-selected={!email} className={!email ? "on" : ""} onClick={() => setChannel("whatsapp")}>💬 WhatsApp</button>
+      </div>
       <div className="card compose">
-        <label className="field">To<input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com" autoComplete="email" /></label>
-        <label className="field">What should it say?<textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={2000} placeholder="Ask Prof. Mehta for 2 more days on the report because I was unwell" /></label>
-        <button className="btn go wide" disabled={busy || !validTo || prompt.trim().length < 2} onClick={() => act(async () => setDraft(await api("/api/compose", { to: to.trim(), prompt })))}>
+        {email ? (
+          <label className="field">To<input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@example.com" autoComplete="email" /></label>
+        ) : (
+          <label className="field">Phone (optional)<input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98765 43210 — or leave empty to pick a contact" /></label>
+        )}
+        <label className="field">
+          What should it say?
+          <div className="with-mic">
+            <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={2000} placeholder="Ask Prof. Mehta for 2 more days on the report because I was unwell" />
+            <Mic onText={(t) => setPrompt((p) => (p ? `${p} ${t}` : t))} />
+          </div>
+        </label>
+        <button className="btn go wide" disabled={busy || !validTo || prompt.trim().length < 2} onClick={() => act(async () => setDraft(await api("/api/compose", { to: email ? to.trim() : "", prompt, channel })))}>
           {draft ? "✦ Rewrite" : "✦ Write it for me"}
         </button>
       </div>
       {draft && (
         <div className="card compose">
-          <label className="field">Subject<input value={draft.subject} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} /></label>
+          {email && <label className="field">Subject<input value={draft.subject} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} /></label>}
           <label className="field">Message<textarea className="preview edit" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} rows={10} /></label>
-          <label className="check-row"><input type="checkbox" checked={followUp} onChange={(e) => setFollowUp(e.target.checked)} /> Remind me if they don&apos;t reply in 3 days</label>
-          <p className="muted small">⚠ This sends from your account to {to.trim()} and can&apos;t be unsent.</p>
-          <button
-            className="btn go wide"
-            disabled={busy || !draft.body.trim()}
-            onClick={() =>
-              act(async () => {
-                const wf = await api<Workflow>("/api/compose/send", { to: to.trim(), ...draft, followUpDays: followUp ? 3 : undefined });
-                if (wf.status !== "completed") throw new Error(wf.steps[0]?.error ?? "Couldn't send. Check Activity.");
-                onSent();
-              }, "Sent ✓")
-            }
-          >
-            Send
-          </button>
+          {email ? (
+            <>
+              <label className="check-row"><input type="checkbox" checked={followUp} onChange={(e) => setFollowUp(e.target.checked)} /> Remind me if they don&apos;t reply in 3 days</label>
+              <label className="field">Send later (optional)<input type="datetime-local" value={later} min={localInput(new Date())} onChange={(e) => setLater(e.target.value)} /></label>
+              <p className="muted small">⚠ This sends from your account to {to.trim() || "…"}{later ? ` on ${new Date(later).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""} and can&apos;t be unsent{later ? " after that" : ""}.</p>
+              <button
+                className="btn go wide"
+                disabled={busy || !draft.body.trim() || !validTo}
+                onClick={() =>
+                  act(async () => {
+                    const wf = await api<Workflow>("/api/compose/send", { to: to.trim(), ...draft, threadId: seed.threadId, followUpDays: followUp ? 3 : undefined, sendAt: later ? new Date(later).toISOString() : undefined });
+                    if (wf.status !== "completed" && wf.status !== "scheduled") throw new Error(wf.steps[0]?.error ?? "Couldn't send. Check Activity.");
+                    onSent();
+                  }, later ? "Scheduled ⏰" : "Sent ✓")
+                }
+              >
+                {later ? "Schedule" : "Send"}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="muted small">WhatsApp opens with this message typed in{digits ? "" : " and lets you pick the contact"}. Tap Send there.</p>
+              <a className="btn go wide" href={waLink ?? "#"} target="_blank" rel="noopener noreferrer">Open in WhatsApp</a>
+            </>
+          )}
         </div>
       )}
     </section>
+  );
+}
+
+/** Voice input with the browser's speech recognition (Chrome, Edge, Safari). Hidden where unsupported. */
+function Mic({ onText }: { onText: (t: string) => void }) {
+  const [on, setOn] = useState(false);
+  const [ok, setOk] = useState(false);
+  useEffect(() => setOk("webkitSpeechRecognition" in window || "SpeechRecognition" in window), []);
+  if (!ok) return null;
+  const listen = () => {
+    const W = window as unknown as Record<string, new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void }>;
+    const r = new (W.SpeechRecognition ?? W.webkitSpeechRecognition)();
+    r.lang = "en-IN";
+    r.interimResults = false;
+    r.onresult = (e) => onText(Array.from(e.results).map((x) => x[0].transcript).join(" "));
+    r.onend = r.onerror = () => setOn(false);
+    setOn(true);
+    r.start();
+  };
+  return (
+    <button type="button" className={`icon-btn mic ${on ? "live" : ""}`} aria-label={on ? "Listening…" : "Speak instead of typing"} aria-pressed={on} onClick={listen} disabled={on}>
+      <Icon d="M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
+    </button>
+  );
+}
+
+const MONEY_ICON: Record<string, string> = { order: "📦", subscription: "🔁", bill: "🧾", deadline: "📌" };
+const MONEY_VERB: Record<string, string> = { order: "Return by", subscription: "Renews", bill: "Due", deadline: "Due" };
+
+function Money({ items, busy, onBack, onScan, onDone, onCancelEmail }: { items: MoneyItem[]; busy: boolean; onBack: () => void; onScan: () => void; onDone: (m: MoneyItem) => void; onCancelEmail: (m: MoneyItem) => void }) {
+  const sorted = [...items].sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "~").localeCompare(b.date ?? "~"));
+  const daysLeft = (d?: string) => (d ? Math.ceil((Date.parse(d) - Date.now()) / 864e5) : null);
+  return (
+    <section>
+      <Back title="Money & deadlines" onBack={onBack} />
+      <p className="muted">Return windows, subscriptions and autopays, bills and deadlines from your email. yolo reminds you a day before.</p>
+      <p className="note">Shops and UPI apps don&apos;t let other apps cancel or return for you. yolo opens the right page or drafts the email, and you finish it there.</p>
+      <button className="btn go wide scan" disabled={busy} onClick={onScan}>{busy ? "Checking your email…" : "✦ Check my email"}</button>
+      {sorted.length === 0 && <div className="card empty">Nothing tracked yet. Tap above and yolo will look through your email.</div>}
+      <ul className="task-list">
+        {sorted.map((m) => {
+          const left = daysLeft(m.date);
+          return (
+            <li key={m.id} className={`card money-row ${m.done ? "done" : ""}`}>
+              <div className="money-top">
+                <span className="money-ic" aria-hidden>{MONEY_ICON[m.kind]}</span>
+                <div>
+                  <p><b>{m.merchant}</b>{m.amount ? ` · ${m.amount}` : ""}</p>
+                  <span className="time">{m.title}</span>
+                  {m.date && (
+                    <p className={`small ${left !== null && left <= 2 && !m.done ? "urgent" : ""}`}>
+                      {MONEY_VERB[m.kind]} {new Date(m.date).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                      {left !== null && !m.done ? (left < 0 ? " · passed" : left === 0 ? " · today" : ` · in ${left} day${left > 1 ? "s" : ""}`) : ""}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="actions">
+                {m.manageUrl && <a className="btn ghost" href={m.manageUrl} target="_blank" rel="noopener noreferrer">{m.kind === "order" ? "Return page" : m.kind === "subscription" ? "Cancel page" : "Open"}</a>}
+                {(m.kind === "subscription" || m.kind === "order") && !m.done && <button className="btn ghost" onClick={() => onCancelEmail(m)}>Draft email</button>}
+                <button className="btn go" onClick={() => onDone(m)}>{m.done ? "Undo" : "Handled"}</button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Focus({ busy, act, onBack }: { busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => Promise<void>; onBack: () => void }) {
+  const [minutes, setMinutes] = useState(25);
+  const [block, setBlock] = useState(true);
+  const [endsAt, setEndsAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!endsAt) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [endsAt]);
+  const left = endsAt ? Math.max(0, endsAt - now) : minutes * 6e4;
+  useEffect(() => {
+    if (endsAt && left === 0) {
+      setEndsAt(null);
+      act(() => api("/api/focus", { action: "done", minutes }), "Focus session done! +15 points ⭐");
+    }
+  }, [endsAt, left, minutes, act]);
+  const mm = String(Math.floor(left / 6e4)).padStart(2, "0");
+  const ss = String(Math.floor((left % 6e4) / 1000)).padStart(2, "0");
+  return (
+    <section>
+      <Back title="Focus timer" onBack={onBack} />
+      <div className="card focus">
+        <p className="clock" role="timer" aria-live="off">{mm}:{ss}</p>
+        {!endsAt ? (
+          <>
+            <div className="seg-toggle" role="radiogroup" aria-label="Length">
+              {[25, 50, 90].map((m) => <button key={m} role="radio" aria-checked={minutes === m} className={minutes === m ? "on" : ""} onClick={() => setMinutes(m)}>{m} min</button>)}
+            </div>
+            <label className="check-row"><input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} /> Block this time on my calendar</label>
+            <button className="btn go wide" disabled={busy} onClick={() => act(async () => { await api("/api/focus", { action: "start", minutes, block }); setNow(Date.now()); setEndsAt(Date.now() + minutes * 6e4); }, "Focus on. You've got this 💪")}>Start focusing</button>
+          </>
+        ) : (
+          <button className="btn ghost wide" onClick={() => setEndsAt(null)}>Stop (no points)</button>
+        )}
+        <p className="muted small">Finish a session to earn +15 points. Keep it up daily for a streak 🔥</p>
+      </div>
+    </section>
+  );
+}
+
+function RewardsCard({ r }: { r: Rewards }) {
+  const lv = level(r.points);
+  const next = lv * lv * 25;
+  const prev = (lv - 1) * (lv - 1) * 25;
+  return (
+    <div className="card rewards">
+      <h3 className="card-title">Your rewards</h3>
+      <div className="reward-stats">
+        <div><b>{r.points}</b><span>points</span></div>
+        <div><b>Lv {lv}</b><span>level</span></div>
+        <div><b>🔥 {r.streak}</b><span>day streak</span></div>
+      </div>
+      <div className="lvl-bar" role="progressbar" aria-valuemin={prev} aria-valuemax={next} aria-valuenow={r.points} aria-label="Progress to next level"><i style={{ width: `${Math.min(100, ((r.points - prev) / (next - prev)) * 100)}%` }} /></div>
+      <p className="muted small">{next - r.points} points to level {lv + 1}. Finish workflows (+10), tasks (+5), emails (+5) and focus sessions (+15).</p>
+      <ul className="badges">
+        {BADGES.map((b) => {
+          const got = r.badges.includes(b.id);
+          return <li key={b.id} className={got ? "got" : ""} title={b.how}><span aria-hidden>{got ? b.emoji : "🔒"}</span><b>{b.name}</b><small>{b.how}</small></li>;
+        })}
+      </ul>
+    </div>
   );
 }
 

@@ -13,7 +13,45 @@ const nameOf = (from: string) => from.replace(/<.*>/, "").trim().split(" ").slic
 const addrOf = (from: string) => from.match(/<(.+)>/)?.[1] ?? from;
 const plusMin = (iso: string, m: number) => new Date(Date.parse(iso) + m * 6e4).toISOString();
 
+/** Offline time parsing for "tomorrow 9am", "at 5:30 pm", "tonight": enough for the templates; the AI planner handles the rest. */
+export function whenOf(text: string, now = new Date()): string | undefined {
+  const t = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const day = /day after tomorrow/i.test(text) ? 2 : /tomorrow/i.test(text) ? 1 : 0;
+  if (!t && !day && !/tonight/i.test(text)) return;
+  const d = new Date(now);
+  d.setDate(d.getDate() + day);
+  const h = t ? (Number(t[1]) % 12) + (t[3].toLowerCase() === "pm" ? 12 : 0) : /tonight/i.test(text) ? 20 : 9;
+  d.setHours(h, t?.[2] ? Number(t[2]) : 0, 0, 0);
+  if (d <= now) d.setDate(d.getDate() + 1);
+  return d.toISOString();
+}
+
 export const WORKFLOWS: Template[] = [
+  {
+    kind: "make",
+    name: "Make & send",
+    match: /(resume|\bcv\b|\bppt\b|presentation|slides|\bdeck\b|whatsapp)/i,
+    hint: "Make files with docs.resume / docs.slides (put ALL the user's details in the args). To send a made file, add gmail.send with attachments [\"@files\"]. If the user gives a time, set sendAt and add a calendar.create reminder at that time. For WhatsApp use whatsapp.prepare (user taps Send in WhatsApp).",
+    offline(c) {
+      const r = c.request;
+      const steps: PlanStep[] = [];
+      const to = r.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0];
+      const sendAt = whenOf(r, new Date(c.now));
+      if (/resume|\bcv\b/i.test(r)) steps.push({ tool: "docs.resume", description: "Write your resume", args: { details: r } });
+      if (/\bppt\b|presentation|slides|\bdeck\b/i.test(r)) steps.push({ tool: "docs.slides", description: "Make the slides", args: { topic: r, slides: Number(r.match(/(\d{1,2})\s*slides?/i)?.[1] ?? 6) } });
+      if (/whatsapp/i.test(r)) {
+        const phone = r.match(/\+?\d[\d\s-]{8,14}\d/)?.[0];
+        const text = r.split(/\b(?:saying|that|:)\s*/i).slice(1).join(" ").trim() || r;
+        steps.push({ tool: "whatsapp.prepare", description: "Write the WhatsApp message", args: { ...(phone ? { phone } : {}), text: text.charAt(0).toUpperCase() + text.slice(1) } });
+      }
+      if (to && steps.some((s) => s.tool.startsWith("docs."))) {
+        const what = steps.some((s) => s.tool === "docs.resume") ? "my resume" : "the presentation";
+        steps.push({ tool: "gmail.send", description: `Email ${what} to ${to}${sendAt ? " (scheduled)" : ""}`, args: { to, subject: what === "my resume" ? "Resume" : "Presentation", body: `Hi,\n\nPlease find ${what} attached.\n\nBest regards`, attachments: ["@files"], ...(sendAt ? { sendAt } : {}) } });
+      }
+      if (sendAt && to) steps.push({ tool: "calendar.create", description: "Reminder on your calendar when it goes out", args: { title: `yolo sends: email to ${to}`, start: sendAt, end: plusMin(sendAt, 15) } });
+      return { title: "Make it for you", summary: steps.length ? "Here's what I'll make. Sending waits for your OK." : "Tell me what to make: a resume, slides, or a WhatsApp message.", kind: "make", steps };
+    },
+  },
   {
     kind: "applications",
     name: "Application tracker",
@@ -24,6 +62,18 @@ export const WORKFLOWS: Template[] = [
       summary: "I'll look through your email for internship and job applications and update the tracker.",
       kind: "applications",
       steps: [{ tool: "applications.scan", description: "Find applications in your email and update the tracker", args: {} }],
+    }),
+  },
+  {
+    kind: "money",
+    name: "Money & deadlines",
+    match: /(return|refund|subscription|autopay|auto-debit|renew|bill|due|deadline|payment|order)/i,
+    hint: "Run money.scan to find return windows, subscriptions/autopay renewals, bills and deadlines in email; it adds reminders. yolo can't cancel or return things itself: to cancel, draft an email (gmail.draft + gmail.send) or point the user to the merchant's page.",
+    offline: () => ({
+      title: "Check my returns, renewals and bills",
+      summary: "I'll look for return windows, subscriptions, autopays, bills and deadlines in your email and remind you before each one.",
+      kind: "money",
+      steps: [{ tool: "money.scan", description: "Find returns, renewals, bills and deadlines in your email", args: {} }],
     }),
   },
   {

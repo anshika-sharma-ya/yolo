@@ -155,13 +155,13 @@ export function googleFor(doc: UserDoc) {
       }));
     },
 
-    async draft(m: MailArgs) {
+    async draft(m: MailArgs & { files?: Attachment[] }) {
       const raw = buildMime({ ...m, ...(m.threadId ? await replyHeaders(m.threadId) : {}) });
       const r = await call<{ id: string }>(`${G}/drafts`, { method: "POST", body: JSON.stringify({ message: { raw, threadId: m.threadId } }) });
       return r!.id;
     },
 
-    async send(m: MailArgs) {
+    async send(m: MailArgs & { files?: Attachment[] }) {
       const raw = buildMime({ ...m, ...(m.threadId ? await replyHeaders(m.threadId) : {}) });
       const r = await call<{ id: string }>(`${G}/messages/send`, { method: "POST", body: JSON.stringify({ raw, threadId: m.threadId }) });
       return r!.id;
@@ -206,6 +206,7 @@ export function googleFor(doc: UserDoc) {
 
 // ---------- MIME ----------
 export type MailArgs = { to: string; subject: string; body: string; threadId?: string };
+export type Attachment = { name: string; mime: string; data: Buffer };
 
 const noCRLF = (s: string) => {
   if (/[\r\n]/.test(s)) throw new Error("Email headers can't contain line breaks");
@@ -214,18 +215,24 @@ const noCRLF = (s: string) => {
 const encWord = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`);
 
 /** RFC 2822 message, base64url-encoded the way Gmail's API wants it. */
-export function buildMime(m: MailArgs & { inReplyTo?: string; references?: string }) {
-  const lines = [
+const b64 = (d: Buffer | string) => Buffer.from(d).toString("base64").replace(/.{76}/g, "$&\r\n");
+
+export function buildMime(m: MailArgs & { inReplyTo?: string; references?: string; files?: Attachment[] }) {
+  const head = [
     `To: ${noCRLF(m.to)}`,
     `Subject: ${encWord(noCRLF(m.subject))}`,
     ...(m.inReplyTo ? [`In-Reply-To: ${noCRLF(m.inReplyTo)}`, `References: ${noCRLF(m.references ?? m.inReplyTo)}`] : []),
     "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
-    "",
-    Buffer.from(m.body).toString("base64").replace(/.{76}/g, "$&\r\n"),
   ];
-  return Buffer.from(lines.join("\r\n")).toString("base64url");
+  const text = ["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", b64(m.body)];
+  if (!m.files?.length) return Buffer.from([...head, ...text].join("\r\n")).toString("base64url");
+  const boundary = `yolo_${crypto.randomUUID()}`;
+  const parts = m.files.map((f) => {
+    const name = encWord(noCRLF(f.name).replace(/"/g, ""));
+    return [`Content-Type: ${noCRLF(f.mime)}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, "Content-Transfer-Encoding: base64", "", b64(f.data)].join("\r\n");
+  });
+  const body = [`--${boundary}`, text.join("\r\n"), ...parts.flatMap((p) => [`--${boundary}`, p]), `--${boundary}--`, ""];
+  return Buffer.from([...head, `Content-Type: multipart/mixed; boundary="${boundary}"`, "", ...body].join("\r\n")).toString("base64url");
 }
 
 /** Google Calendar event ids: base32hex (a–v, 0–9), 5–1024 chars. A UUID without dashes qualifies. */

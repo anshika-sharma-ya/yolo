@@ -10,7 +10,7 @@ npm run dev        # http://localhost:3000
 npm test           # engine + Google client self-checks
 ```
 
-Works with no setup in **practice mode**: a practice inbox and calendar, and built-in plans for the signature workflows. To let Claude plan any request, copy `.env.example` to `.env.local` and add `ANTHROPIC_API_KEY` (or run `ant auth login`).
+Works with no setup in **practice mode**: a practice inbox and calendar, and built-in plans for the signature workflows. For AI planning and writing, copy `.env.example` to `.env.local` and add `ANTHROPIC_API_KEY`, or a free `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com). Claude is used when both are set.
 
 ### Connect real Gmail + Calendar
 
@@ -35,8 +35,11 @@ Works with no setup in **practice mode**: a practice inbox and calendar, and bui
 | Request → structured plan (Claude, or offline templates) | `lib/planner.ts`, `lib/workflows.ts` |
 | Workflow state machine + approvals + activity log | `lib/engine.ts` |
 | Google OAuth, encrypted tokens, Gmail + Calendar REST calls | `lib/google.ts` |
-| Application tracker, AI email writer, daily brief | `lib/features.ts` |
-| Claude calls (planner, writer, brief, tracker) | `lib/ai.ts` |
+| Application tracker, AI writer, daily brief, smart replies | `lib/features.ts` |
+| Money & deadlines (returns, renewals, bills) | `lib/money.ts` |
+| Resume (.docx) and slides (.pptx) | `lib/docs.ts` |
+| Points, streaks, badges | `lib/rewards.ts` |
+| AI calls: Claude, else Gemini (planner, writer, brief, trackers) | `lib/ai.ts` |
 | Per-user storage (Neon Postgres, or JSON files in `.data/`) | `lib/store.ts` |
 | API routes | `app/api/*` |
 | App UI (phone first, sidebar on laptop) | `app/page.tsx`, `app/globals.css` |
@@ -52,3 +55,9 @@ Reliability: every send and calendar change is checked with the provider afterwa
 - [x] Phase 3: reliable execution (verification, retries, follow-ups)
 - [x] Phase 4: private beta (invite codes, feedback, export/delete, Neon Postgres, background follow-up checks)
 - [x] Phase 5: expansion (application tracker, meeting follow-ups, daily brief, AI email writer, nudges)
+- [x] Round 3: Gemini fallback, rewards (points, streaks, badges), money & deadlines (returns, subscriptions/autopay, bills), make resumes (.docx) and slides (.pptx), attach and schedule sends, WhatsApp messages, smart replies, focus timer, voice input
+
+### What yolo can't do (by design or by platform)
+- **Cancel subscriptions, UPI autopay or start returns:** shops and UPI apps offer no API for this. yolo reminds you a day before, opens the right page, or drafts the email.
+- **Send WhatsApp messages itself:** personal WhatsApp has no API. yolo opens WhatsApp with the message typed in; you tap Send.
+- **Scheduled sends on Vercel Hobby:** cron runs once a day there. Sends also go out whenever the app is open. For exact times, point a free scheduler (e.g. cron-job.org) at `/api/cron/followups` every 5 minutes with `Authorization: Bearer $CRON_SECRET`.

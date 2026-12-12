@@ -1,8 +1,8 @@
 import { timingSafeEqual } from "crypto";
-import { ctxFor, sweepFollowUps } from "@/lib/engine";
+import { ctxFor, runDue, sweepFollowUps } from "@/lib/engine";
 import { listUserIds, withDoc } from "@/lib/store";
 
-// Background follow-up check for every user. Vercel Cron calls this with  Authorization: Bearer <CRON_SECRET>.
+// Background job for every user: follow-up reply checks and scheduled sends. Vercel Cron calls this with  Authorization: Bearer <CRON_SECRET>.
 export async function GET(req: Request) {
   const want = `Bearer ${process.env.CRON_SECRET ?? ""}`;
   const got = req.headers.get("authorization") ?? "";
@@ -11,7 +11,9 @@ export async function GET(req: Request) {
   for (const id of await listUserIds()) {
     try {
       await withDoc(id, async (doc) => {
-        if (doc.tasks.some((t) => t.check && !t.done)) await sweepFollowUps(ctxFor(doc), 0);
+        const ctx = ctxFor(doc);
+        if (doc.tasks.some((t) => t.check && !t.done)) await sweepFollowUps(ctx, 0);
+        await runDue(ctx); // scheduled sends
       });
       checked++;
     } catch {

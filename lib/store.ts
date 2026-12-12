@@ -16,7 +16,11 @@ let schema: Promise<unknown> | null = null;
 const db = () => {
   if (!process.env.DATABASE_URL) return null;
   pool ??= new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
-  schema ??= pool.query("CREATE TABLE IF NOT EXISTS yolo_users (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())");
+  schema ??= pool.query(
+    `CREATE TABLE IF NOT EXISTS yolo_users (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+     CREATE TABLE IF NOT EXISTS yolo_files (id text PRIMARY KEY, user_id text NOT NULL, name text NOT NULL, mime text NOT NULL, data bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+     CREATE INDEX IF NOT EXISTS yolo_files_user ON yolo_files (user_id);`,
+  );
   return pool;
 };
 
@@ -84,10 +88,47 @@ export async function deleteDoc(userId: string) {
   const p = db();
   if (p) {
     await schema;
-    await p.query("DELETE FROM yolo_users WHERE id = $1", [safe(userId)]);
+    await p.query("DELETE FROM yolo_files WHERE user_id = $1", [safe(userId)]);
+    await p.query("DELETE FROM yolo_users WHERE id = $1", [userId]);
     return;
   }
+  await fs.rm(filesDir(userId), { recursive: true, force: true });
   await fs.rm(file(userId), { force: true });
+}
+
+// ---------- generated files (resumes, slides) ----------
+export type StoredFile = { id: string; name: string; mime: string; data: Buffer };
+const filesDir = (userId: string) => path.join(DIR, "..", "files", safe(userId));
+
+export async function putFile(userId: string, f: Omit<StoredFile, "id">): Promise<string> {
+  const id = crypto.randomUUID();
+  const p = db();
+  if (p) {
+    await schema;
+    await p.query("INSERT INTO yolo_files (id, user_id, name, mime, data) VALUES ($1, $2, $3, $4, $5)", [id, safe(userId), f.name, f.mime, f.data]);
+    return id;
+  }
+  await fs.mkdir(filesDir(userId), { recursive: true });
+  await fs.writeFile(path.join(filesDir(userId), id), f.data);
+  await fs.writeFile(path.join(filesDir(userId), `${id}.json`), JSON.stringify({ name: f.name, mime: f.mime }));
+  return id;
+}
+
+/** A user's own file only: another user's id returns null. */
+export async function getFile(userId: string, id: string): Promise<StoredFile | null> {
+  if (!/^[a-f0-9-]{36}$/.test(id)) return null;
+  const p = db();
+  if (p) {
+    await schema;
+    const r = await p.query("SELECT name, mime, data FROM yolo_files WHERE id = $1 AND user_id = $2", [id, safe(userId)]);
+    return r.rows[0] ? { id, ...r.rows[0] } : null;
+  }
+  try {
+    const meta = JSON.parse(await fs.readFile(path.join(filesDir(userId), `${id}.json`), "utf8"));
+    return { id, ...meta, data: await fs.readFile(path.join(filesDir(userId), id)) };
+  } catch {
+    return null;
+  }
 }
 
 /** Every user id, for background jobs and the admin view. */

@@ -3,6 +3,9 @@
 import { z } from "zod";
 import { APP_QUERY, extractApplications, looksLikeApplication, upsertApplications } from "./features";
 import { eventIdFor, type Google } from "./google";
+import { makeResume, makeSlides } from "./docs";
+import { extractMoney, looksLikeMoney, MONEY_QUERY, upsertMoney } from "./money";
+import { getFile, putFile } from "./store";
 import type { Risk, UserDoc } from "./types";
 
 // With Google connected, tools act on real Gmail/Calendar; otherwise on the practice inbox and calendar in doc.mock.
@@ -23,15 +26,26 @@ type Tool<S extends z.ZodTypeAny = z.ZodTypeAny> = {
 const tool = <S extends z.ZodTypeAny>(t: Tool<S>) => t;
 
 const uid = () => crypto.randomUUID().slice(0, 8);
+const iso = z.string().refine((s) => !isNaN(Date.parse(s)), "must be an ISO date-time");
+const fmt = (s: string) => new Date(s).toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
 const oneLine = (s: string) => !/[\r\n]/.test(s);
 const mail = z.object({
   to: z.string().min(3).refine(oneLine, "no line breaks").refine((s) => s.includes("@"), "must be an email address"),
   subject: z.string().refine(oneLine, "no line breaks"),
   body: z.string(),
   threadId: z.string().optional(),
+  attachments: z.array(z.string()).max(5).optional().describe('File ids to attach. Use ["@files"] to attach the files made by earlier steps of this plan'),
+  sendAt: iso.optional().describe("Send later at this time (ISO with offset). Omit to send right after approval"),
 });
-const iso = z.string().refine((s) => !isNaN(Date.parse(s)), "must be an ISO date-time");
-const fmt = (s: string) => new Date(s).toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
+
+/** Loads attachment bytes; only the user's own files resolve. */
+async function filesFor(ctx: Ctx, ids?: string[]) {
+  const files = await Promise.all((ids ?? []).map((id) => getFile(ctx.doc.user.id, id)));
+  if (files.some((f) => !f)) throw new Error("An attachment is missing. Make the file again.");
+  return files as NonNullable<(typeof files)[number]>[];
+}
+const fmtMail = (a: { subject: string; body: string; attachments?: string[]; sendAt?: string }) =>
+  `${a.subject}\n\n${a.body}${a.attachments?.length ? `\n\n📎 ${a.attachments.length} attachment${a.attachments.length > 1 ? "s" : ""}` : ""}${a.sendAt ? `\n⏰ Sends ${fmt(a.sendAt)}` : ""}`;
 
 export const TOOLS = {
   "gmail.search": tool({
@@ -66,6 +80,47 @@ export const TOOLS = {
       return { data: r, confirmation: `apps:${r.total}` };
     },
   }),
+  "docs.resume": tool({
+    risk: "draft",
+    label: "Make a resume",
+    args: z.object({ details: z.string().min(10).describe("Everything the user said about their education, experience, projects, skills and contact details") }),
+    async run({ doc }, a) {
+      const f = await makeResume(a.details, doc.user.name);
+      const fileId = await putFile(doc.user.id, f);
+      return { data: { fileId, name: f.name, title: f.title }, confirmation: fileId };
+    },
+  }),
+  "docs.slides": tool({
+    risk: "draft",
+    label: "Make slides",
+    args: z.object({ topic: z.string().min(3).describe("Topic plus any points the user wants covered"), slides: z.number().int().min(3).max(15).default(6) }),
+    async run({ doc }, a) {
+      const f = await makeSlides(a.topic, a.slides);
+      const fileId = await putFile(doc.user.id, f);
+      return { data: { fileId, name: f.name, title: f.title }, confirmation: fileId };
+    },
+  }),
+  "whatsapp.prepare": tool({
+    risk: "draft",
+    label: "Prepare WhatsApp message",
+    // WhatsApp has no API for personal accounts: this makes a link that opens the chat with the text typed in; the user taps Send.
+    args: z.object({ phone: z.string().regex(/^\+?\d[\d\s-]{7,16}$/, "phone number with country code").optional(), text: z.string().min(1).max(3000) }),
+    async run(_ctx, a) {
+      const digits = a.phone?.replace(/\D/g, "");
+      const link = `https://wa.me/${digits && digits.length === 10 ? `91${digits}` : (digits ?? "")}?text=${encodeURIComponent(a.text)}`;
+      return { data: { link, text: a.text, phone: digits }, confirmation: link };
+    },
+  }),
+  "money.scan": tool({
+    risk: "draft",
+    label: "Update money & deadlines",
+    args: z.object({}),
+    async run({ doc, google }) {
+      const mail = google ? await google.searchMail(MONEY_QUERY, 20) : doc.mock.inbox.filter(looksLikeMoney);
+      const r = upsertMoney(doc, await extractMoney(mail));
+      return { data: r, confirmation: `money:${r.total}` };
+    },
+  }),
   "tasks.create": tool({
     risk: "draft",
     label: "Add task",
@@ -80,8 +135,9 @@ export const TOOLS = {
     risk: "draft",
     label: "Draft email",
     args: mail,
-    async run({ doc, google }, a) {
-      if (google) return { data: a, confirmation: await google.draft(a) };
+    async run(ctx, a) {
+      const { doc, google } = ctx;
+      if (google) return { data: a, confirmation: await google.draft({ ...a, files: await filesFor(ctx, a.attachments) }) };
       const id = `d_${uid()}`;
       doc.mock.drafts.push({ id, to: a.to, subject: a.subject, body: a.body });
       return { data: a, confirmation: id };
@@ -91,14 +147,16 @@ export const TOOLS = {
     risk: "send",
     label: "Send email",
     args: mail.extend({ followUpDays: z.number().int().min(1).max(14).optional().describe("Set when you expect a reply: yolo checks for one and reminds the user after this many days") }),
-    async run({ doc, google }, a) {
-      if (google) return { data: a, confirmation: await google.send(a) };
+    async run(ctx, a) {
+      const { doc, google } = ctx;
+      const files = await filesFor(ctx, a.attachments);
+      if (google) return { data: a, confirmation: await google.send({ ...a, files }) };
       const id = `m_${uid()}`;
-      doc.mock.sent.push({ id, to: a.to, subject: a.subject, body: a.body, at: new Date().toISOString() });
+      doc.mock.sent.push({ id, to: a.to, subject: a.subject, body: a.body, at: new Date().toISOString(), files: files.map((f) => f.name) });
       return { data: a, confirmation: id };
     },
     verify: async ({ doc, google }, _a, id) => (google ? google.isSent(id) : doc.mock.sent.some((m) => m.id === id)),
-    preview: (a) => ({ title: "Send email", target: a.to, preview: `${a.subject}\n\n${a.body}`, consequence: "This email will be sent from your account and can't be unsent." }),
+    preview: (a) => ({ title: a.sendAt ? "Schedule email" : "Send email", target: a.to, preview: fmtMail(a), consequence: a.sendAt ? `This email will be sent from your account at ${fmt(a.sendAt)}. You can cancel it until then.` : "This email will be sent from your account and can't be unsent." }),
   }),
   "calendar.create": tool({
     risk: "write",
